@@ -121,16 +121,7 @@ extends Resource
 @export var aim_assist_range: float = 400.0
 
 @export_group("Shoot")
-@export var shoot_cooldown_ticks: int = 16
-## Holding shoot keeps firing at the cooldown rate.
-@export var shoot_auto_fire: bool = true
-@export var shot_speed: float = 260.0
-@export var shot_damage: int = 20
-## Random spread (seeded RNG) in degrees either side of the aim.
-@export var shot_spread_degrees: float = 2.0
-## Recoil: velocity (px/s) added to the shooter opposite to the shot direction. Shoot
-## down to fly up, shoot backwards to speed up. This is the main way to gain speed/height.
-@export var shot_recoil: float = 220.0
+## Fire rate, damage, recoil, ammo etc. are per weapon: see weapons/*.tres (WeaponDef).
 ## The faster you're already moving sideways, the less recoil changes your sideways speed
 ## (vertical recoil is never reduced). Sideways recoil is scaled by
 ## 1 / (1 + |horizontal speed| / this), so at this speed it's halved, at twice it's a third.
@@ -138,6 +129,21 @@ extends Resource
 @export var recoil_lateral_halving_speed: float = 200.0
 ## Spawn distance from the player center.
 @export var muzzle_distance: float = 10.0
+
+@export_group("Punch")
+## With an empty hand, the shoot button punches along the aim.
+@export var punch_damage: int = 15
+## How far the fist reaches from the player's center.
+@export var punch_reach: float = 18.0
+## Thickness of the punch (generous: it helps the attacker).
+@export var punch_radius: float = 5.0
+@export var punch_cooldown_ticks: int = 20
+@export var punch_knockback_mult: float = 1.3
+## Punching a surface (ground, wall, ceiling) pushes you away from it at this speed.
+## Punch the ground to pop upward.
+@export var punch_surface_boost: float = 280.0
+## A punch that hits no surface nudges you in the punch direction by this much.
+@export var punch_lunge: float = 70.0
 
 @export_group("Roll")
 ## Duration of the dodge roll (a flip when started in the air).

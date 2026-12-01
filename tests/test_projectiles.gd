@@ -38,6 +38,14 @@ func _run() -> void:
 	await _test_grab_and_throw()
 	await _idle(40)
 	await _test_grab_whiff_recovery()
+	await _idle(60)
+	await _test_laser_cannot_be_caught()
+	await _idle(60)
+	await _test_thrown_weapon_explodes_through_roll()
+	await _idle(60)
+	await _test_clip_reload_and_empty()
+	await _idle(60)
+	await _test_punch_reflects_physical_only()
 	if _failures == 0:
 		print("ALL TESTS PASSED")
 	else:
@@ -136,6 +144,63 @@ func _test_grab_whiff_recovery() -> void:
 	await _step(inp)
 	await _idle(player.tuning.grab_active_ticks)
 	_check(player.action == Player.Action.NONE, "grab whiff: instantaneous, no lockout")
+
+
+## Laser shots are not catchable: a grab timed like a pellet catch still gets hit.
+func _test_laser_cannot_be_caught() -> void:
+	var start_health: int = player.health
+	var proj: Projectile = world.projectiles.spawn_from_weapon(Weapons.LASER, ENEMY_ID, player.global_position + Vector2(60, 0), Vector2.LEFT)
+	for t: int in 20:
+		var inp := _input(Vector2.RIGHT)
+		inp.set_buttons(PlayerInput.GRAB, PlayerInput.GRAB)  # mash grab every tick
+		await _step(inp)
+	_check(not is_instance_valid(proj) or proj.state != Projectile.State.HELD, "laser: cannot be caught")
+	_check(player.health < start_health, "laser: hits the grabbing player")
+
+
+## A thrown weapon explodes on contact and hurts a player even mid-roll (no reflect).
+func _test_thrown_weapon_explodes_through_roll() -> void:
+	var start_health: int = player.health
+	var thrown: Projectile = world.projectiles.spawn_thrown_weapon(Weapons.PELLET, ENEMY_ID, player.global_position + Vector2(40, -6), Vector2(-340, 0))
+	for t: int in 30:
+		var inp := _input(Vector2.LEFT)  # back shield toward the incoming gun
+		inp.set_buttons(PlayerInput.ROLL, PlayerInput.ROLL if t == 0 else 0)
+		await _step(inp)
+	_check(not is_instance_valid(thrown) or not thrown.alive, "thrown weapon: exploded")
+	_check(thrown == null or not is_instance_valid(thrown) or thrown.owner_id == ENEMY_ID, "thrown weapon: not reflected by the shield")
+	_check(player.health == start_health - world.projectiles.explosion_damage, "thrown weapon: explosion damages a rolling player (%d -> %d)" % [start_health, player.health])
+
+
+## Beam gun: one shot per clip, auto-reload, and EMPTY once every clip is spent.
+func _test_clip_reload_and_empty() -> void:
+	var ids: Array[int] = [Weapons.BEAM]
+	player.reset_loadout(ids)
+	var def: WeaponDef = Weapons.get_def(Weapons.BEAM)
+	var shots: int = 0
+	for t: int in def.clips * (def.reload_ticks + def.cooldown_ticks + 20):
+		var inp := _input(Vector2.UP)
+		inp.set_buttons(PlayerInput.SHOOT, PlayerInput.SHOOT if t % 4 == 0 else 0)
+		var ammo_before: int = player.weapon_ammo[0]
+		await _step(inp)
+		if player.weapon_ammo[0] < ammo_before:
+			shots += 1
+	_check(shots == def.clip_size * def.clips, "ammo: fired exactly clip_size x clips shots (%d)" % shots)
+	_check(player.weapon_is_empty(), "ammo: weapon is empty after the last clip")
+
+
+## An unarmed punch sends a pellet (physical) back along the punch, but not a laser (energy).
+func _test_punch_reflects_physical_only() -> void:
+	var none: Array[int] = []
+	player.reset_loadout(none)
+	var pellet: Projectile = world.projectiles.spawn_from_weapon(Weapons.PELLET, ENEMY_ID, player.global_position + Vector2(14, 0), Vector2.LEFT)
+	pellet.gravity = 0.0
+	var laser: Projectile = world.projectiles.spawn_from_weapon(Weapons.LASER, ENEMY_ID, player.global_position + Vector2(14, -20), Vector2.LEFT)
+	var punch := _input(Vector2.RIGHT)
+	punch.set_buttons(PlayerInput.SHOOT, PlayerInput.SHOOT)
+	await _step(punch)
+	_check(pellet.alive and pellet.owner_id == player.player_id, "punch: pellet now belongs to the puncher")
+	_check(pellet.velocity.x > 0.0, "punch: pellet sent along the punch")
+	_check(laser.owner_id == ENEMY_ID, "punch: laser (energy) is not punchable")
 
 
 # ------------------------------------------------------------------ helpers

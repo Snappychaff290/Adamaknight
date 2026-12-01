@@ -1,0 +1,27 @@
+[gd_resource type="Resource" script_class="WeaponDef" format=3]
+
+[ext_resource type="Script" path="res://weapons/weapon_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+display_name = "LASER"
+color = Color(1, 0.45, 0.4, 1)
+gun_length = 7.0
+auto_fire = false
+cooldown_ticks = 10
+charge_ticks = 24
+recoil = 240.0
+spread_degrees = 0.0
+clip_size = 5
+clips = 3
+reload_ticks = 50
+shot_class = 1
+shot_speed = 420.0
+shot_damage = 30
+shot_radius = 5.0
+shot_gravity = 0.0
+catchable = false
+piercing = false
+beam_length = 0.0
+knockback_mult = 1.2
+lifetime_ticks = 240

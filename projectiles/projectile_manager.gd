@@ -2,25 +2,81 @@ class_name ProjectileManager
 extends Node2D
 ## Owns all projectiles and advances them once per tick: movement, wall sweeps (ray
 ## queries against the `world` layer), and swept overlap tests against grab
-## hitboxes, roll shields and player hurtboxes. Per player: grab first, then whichever of
-## the spinning back shield (only up while rolling) / body the path touches first.
+## hitboxes, roll shields and player hurtboxes. Per player: grab first (catchable shots
+## only), then whichever of the spinning back shield (only up while rolling) / body the path
+## touches first. Every shot is reflected by a shield; thrown weapons explode instead.
 
-## Collision radius of every projectile.
+## Radius of a projectile spawned without a weapon (tests, debug).
 @export var projectile_radius: float = 3.0
-## Projectiles expire after this long (reset on deflect/throw).
-@export var max_lifetime_ticks: int = 300
-## Hard speed cap so deflect rallies stay readable.
-@export var max_speed: float = 650.0
+## Hard speed cap so reflect chains stay readable.
+@export var max_speed: float = 1000.0
 ## Gameplay freeze on a normal hit. Hitstop scales with importance: a normal hit is
 ## short, a kill (kill_hitstop_ticks) and a shield reflect (PlayerTuning) are long.
 @export var hit_hitstop_ticks: int = 3
 ## Gameplay freeze on a killing hit.
 @export var kill_hitstop_ticks: int = 10
-## Damage multiplier applied each time a projectile is reflected by a shield.
-@export var deflect_damage_mult: float = 1.0
+## Reflect chain: damage multiplier applied each time a shield reflects a projectile
+## (speed also goes up by PlayerTuning.shield_reflect_speed_mult). The chain length is
+## shown on the bullet.
+@export var deflect_damage_mult: float = 1.25
+
+@export_group("Physical shots")
+## Fraction of the deflector's velocity added to a physical shot when it is reflected by a
+## shield or punched.
+@export var deflector_inherit_velocity: float = 1.0
+## A punched physical shot flies along the punch at max(its speed x this, punch_min_speed).
+@export var punch_reflect_speed_mult: float = 1.25
+@export var punch_min_speed: float = 320.0
+## Gameplay freeze when a punch sends a shot back.
+@export var punch_reflect_hitstop_ticks: int = 3
+## Inherited velocity can't slow a shot below this fraction of its own speed.
+@export var inherit_min_speed_mult: float = 0.5
+## Physical damage scales with speed: damage x (speed / normal firing speed), clamped to
+## this range. A pellet sped up by a running shooter, reflects or punches hits harder.
+@export var physical_damage_min_mult: float = 0.5
+@export var physical_damage_max_mult: float = 3.0
+
+@export_group("Reflected beam")
+## A beam that hits a roll shield is thrown back out perpendicular to the shield for this
+## many ticks (or until the roll ends), sweeping as the player turns.
+@export var beam_sweep_ticks: int = 14
+## The sweep does this fraction of the beam's damage (partial damage).
+@export var beam_sweep_damage_mult: float = 0.4
+
+@export_group("Thrown weapons")
+## Throw speed of a weapon (it then arcs under weapon_throw_gravity).
+@export var weapon_throw_speed: float = 340.0
+## How much of the thrower's own velocity is added to the throw (1 = all of it, so
+## running or jumping into a throw sends it further).
+@export var throw_inherit_velocity: float = 1.0
+## Throw speed multiplier when thrown during the FIRST half of a dodge roll...
+@export var roll_throw_early_mult: float = 0.5
+## ...and during the SECOND half (the roll whips it out).
+@export var roll_throw_late_mult: float = 2.0
+@export var weapon_throw_gravity: float = 520.0
+## A thrown weapon explodes on anything it touches (walls, players, even a roll shield;
+## it can't be reflected or caught). Everyone but the thrower within this radius is hit.
+@export var explosion_radius: float = 30.0
+@export var explosion_damage: int = 25
+@export var explosion_knockback_mult: float = 1.6
+@export var explosion_hitstop_ticks: int = 5
+## Thrown weapons trigger slow motion only this much compared to bullets.
+@export var weapon_slowmo_factor: float = 0.5
+@export_group("")
 @export var world_mask: int = Layers.WORLD
 
+## A beam caught by a roll shield, being thrown back out as a sweeping ray.
+class BeamSweep:
+	var player_id: int = -1
+	var weapon_id: int = -1
+	var damage: int = 0
+	var ticks_left: int = 0
+	## Players already hit by this sweep (each is hit once).
+	var hit_ids: Array[int] = []
+
 var world: GameWorld
+## Active reflected-beam sweeps (simulation state).
+var sweeps: Array[BeamSweep] = []
 var projectiles: Array[Projectile] = []
 var _next_id: int = 1
 
@@ -35,6 +91,54 @@ func spawn(owner_id: int, pos: Vector2, vel: Vector2, damage: int) -> Projectile
 	p.velocity = vel.limit_length(max_speed)
 	p.damage = damage
 	p.radius = projectile_radius
+	projectiles.append(p)
+	add_child(p)
+	return p
+
+
+## Spawns the shot of weapon `weapon_id` (stats from its WeaponDef).
+func spawn_from_weapon(weapon_id: int, owner_id: int, pos: Vector2, dir: Vector2,
+		shooter_velocity: Vector2 = Vector2.ZERO) -> Projectile:
+	var def: WeaponDef = Weapons.get_def(weapon_id)
+	var p := Projectile.new()
+	p.id = _next_id
+	_next_id += 1
+	p.owner_id = owner_id
+	p.weapon_id = weapon_id
+	p.position = pos
+	p.render_prev = pos
+	p.shot_class = def.shot_class
+	p.base_speed = def.shot_speed
+	p.velocity = dir * inherited_speed(def.shot_speed, dir, shooter_velocity, def.inherit_velocity)
+	p.damage = def.shot_damage
+	p.radius = def.shot_radius
+	p.gravity = def.shot_gravity
+	p.catchable = def.catchable
+	p.piercing = def.piercing
+	p.knockback_mult = def.knockback_mult
+	p.lifetime_ticks = def.lifetime_ticks
+	p.beam_length = def.beam_length
+	p.glow = def.glow
+	projectiles.append(p)
+	add_child(p)
+	return p
+
+
+## Spawns weapon `weapon_id` itself as a thrown object that explodes on impact.
+func spawn_thrown_weapon(weapon_id: int, owner_id: int, pos: Vector2, throw_velocity: Vector2) -> Projectile:
+	var p := Projectile.new()
+	p.id = _next_id
+	_next_id += 1
+	p.owner_id = owner_id
+	p.kind = Projectile.Kind.THROWN_WEAPON
+	p.weapon_id = weapon_id
+	p.position = pos
+	p.render_prev = pos
+	p.velocity = throw_velocity
+	p.radius = 4.0
+	p.gravity = weapon_throw_gravity
+	p.catchable = false
+	p.slowmo_factor = weapon_slowmo_factor
 	projectiles.append(p)
 	add_child(p)
 	return p
@@ -59,6 +163,7 @@ func find(projectile_id: int) -> Projectile:
 
 
 func tick(players: Array[Player]) -> void:
+	_tick_sweeps(players)
 	for p: Projectile in projectiles.duplicate():
 		if p.alive:
 			_tick_one(p, players)
@@ -77,10 +182,12 @@ func _tick_one(p: Projectile, players: Array[Player]) -> void:
 		else:
 			p.position = holder.hand_position()
 		return
-	if p.age_ticks > max_lifetime_ticks:
+	if p.age_ticks > p.lifetime_ticks:
 		p.alive = false
 		return
 
+	p.velocity.y += p.gravity * Tick.DT
+	var thrown: bool = p.kind == Projectile.Kind.THROWN_WEAPON
 	var from: Vector2 = p.position
 	var to: Vector2 = from + p.velocity * Tick.DT
 	var wall: Dictionary = raycast_world(from, to)
@@ -88,9 +195,10 @@ func _tick_one(p: Projectile, players: Array[Player]) -> void:
 		to = wall["position"]
 
 	for pl: Player in players:
-		if not pl.alive or pl.player_id == p.owner_id:
+		if not pl.alive or pl.player_id == p.owner_id or p.hit_ids.has(pl.player_id):
 			continue
-		if pl.is_grab_active() and Collide.segment_circle(from, to, pl.grab_center(), pl.tuning.grab_radius + p.radius):
+		if p.catchable and pl.is_grab_active() \
+				and Collide.segment_circle(from, to, pl.grab_center(), pl.tuning.grab_radius + p.radius):
 			_grab(p, pl)
 			return
 		var shield_t: float = -1.0
@@ -100,40 +208,199 @@ func _tick_one(p: Projectile, players: Array[Player]) -> void:
 		if not pl.is_invulnerable():
 			body_t = Collide.segment_rect_t(from, to, pl.hurtbox().grow(p.radius))
 		if shield_t >= 0.0 and (body_t < 0.0 or shield_t <= body_t):
-			_shield_reflect(p, pl, from.lerp(to, shield_t))
+			if thrown:
+				_explode(p, from.lerp(to, shield_t), players)  # shields don't stop explosions
+			else:
+				_shield_reflect(p, pl, from.lerp(to, shield_t))
 			return
 		if body_t >= 0.0:
+			if thrown:
+				_explode(p, from.lerp(to, body_t), players)
+				return
 			_hit(p, pl)
-			return
+			if not p.alive:
+				return
 
 	p.position = to
 	if not wall.is_empty():
+		if thrown:
+			_explode(p, to, players)
+		else:
+			var normal: Vector2 = wall["normal"]
+			world.projectile_hit_wall.emit(to, normal)
+			p.alive = false
+
+
+## Instant beam from `from` along `dir`: hits every body on its path at once, stops at a
+## wall, and is stopped + reflected (toward the shooter) by an active roll shield.
+func fire_beam(weapon_id: int, owner_id: int, from: Vector2, dir: Vector2, players: Array[Player]) -> void:
+	var def: WeaponDef = Weapons.get_def(weapon_id)
+	var damage: int = def.shot_damage
+	var to: Vector2 = from + dir * def.beam_range
+	var wall: Dictionary = raycast_world(from, to)
+	if not wall.is_empty():
+		to = wall["position"]
+
+	# The nearest shield that the beam reaches before that player's body.
+	var reflector: Player = null
+	var stop_t: float = 2.0
+	for pl: Player in players:
+		if not pl.alive or pl.player_id == owner_id or not pl.is_shield_active():
+			continue
+		var shield_t: float = pl.shield_segment_t(from, to, def.shot_radius)
+		if shield_t < 0.0 or shield_t >= stop_t:
+			continue
+		var body_t: float = -1.0
+		if not pl.is_invulnerable():
+			body_t = Collide.segment_rect_t(from, to, pl.hurtbox().grow(def.shot_radius))
+		if body_t < 0.0 or shield_t <= body_t:
+			stop_t = shield_t
+			reflector = pl
+	var end: Vector2 = from.lerp(to, stop_t) if reflector != null else to
+
+	# Everything the beam passes through before it stops is hit, all in the same tick.
+	for pl: Player in players:
+		if not pl.alive or pl.player_id == owner_id or pl == reflector or pl.is_invulnerable():
+			continue
+		var hit_t: float = Collide.segment_rect_t(from, end, pl.hurtbox().grow(def.shot_radius))
+		if hit_t < 0.0:
+			continue
+		var lethal: bool = pl.take_hit(damage, dir, owner_id, def.knockback_mult)
+		world.add_hitstop(kill_hitstop_ticks if lethal else hit_hitstop_ticks)
+		world.player_hit.emit(pl.player_id, from.lerp(end, hit_t), dir, damage)
+		if lethal:
+			world.kill_player(pl)
+	world.beam_fired.emit(from, end, owner_id)
+
+	if reflector != null:
+		# The shield catches the beam and throws it back out perpendicular to its face,
+		# sweeping as the roll turns (see _tick_sweeps). Partial damage.
+		var sweep := BeamSweep.new()
+		sweep.player_id = reflector.player_id
+		sweep.weapon_id = weapon_id
+		sweep.damage = maxi(roundi(damage * beam_sweep_damage_mult), 1)
+		sweep.ticks_left = beam_sweep_ticks
+		sweeps.append(sweep)
+		world.add_hitstop(reflector.tuning.shield_hitstop_ticks)
+		world.projectile_blocked.emit(end, reflector.shield_normal(), reflector.player_id)
+	elif not wall.is_empty():
 		var normal: Vector2 = wall["normal"]
-		world.projectile_hit_wall.emit(to, normal)
-		p.alive = false
+		world.projectile_hit_wall.emit(end, normal)
+
+
+## Reflected beams: each sweep fires an instant ray straight out of its player's shield
+## every tick, so it sweeps across the screen as the roll turns. Each victim is hit once.
+func _tick_sweeps(players: Array[Player]) -> void:
+	for i: int in range(sweeps.size() - 1, -1, -1):
+		var sweep: BeamSweep = sweeps[i]
+		var pl: Player = world.get_player(sweep.player_id)
+		if pl == null or not pl.is_shield_active() or sweep.ticks_left <= 0:
+			sweeps.remove_at(i)
+			continue
+		sweep.ticks_left -= 1
+		var def: WeaponDef = Weapons.get_def(sweep.weapon_id)
+		var dir: Vector2 = pl.shield_normal()
+		var from: Vector2 = pl.global_position + dir * (Player.SHIELD_OFFSET + 2.0)
+		var to: Vector2 = from + dir * def.beam_range
+		var wall: Dictionary = raycast_world(from, to)
+		if not wall.is_empty():
+			to = wall["position"]
+		for other: Player in players:
+			if not other.alive or other == pl or other.is_invulnerable() or sweep.hit_ids.has(other.player_id):
+				continue
+			var hit_t: float = Collide.segment_rect_t(from, to, other.hurtbox().grow(def.shot_radius))
+			if hit_t < 0.0:
+				continue
+			sweep.hit_ids.append(other.player_id)
+			var lethal: bool = other.take_hit(sweep.damage, dir, pl.player_id, def.knockback_mult * 0.5)
+			world.add_hitstop(kill_hitstop_ticks if lethal else hit_hitstop_ticks)
+			world.player_hit.emit(other.player_id, from.lerp(to, hit_t), dir, sweep.damage)
+			if lethal:
+				world.kill_player(other)
+		world.beam_swept.emit(from, to, pl.player_id)
+
+
+## A thrown weapon blows up: everyone but the thrower within explosion_radius is hit,
+## rolling or not (only post-hit invulnerability protects).
+func _explode(p: Projectile, pos: Vector2, players: Array[Player]) -> void:
+	p.alive = false
+	p.position = pos
+	world.add_hitstop(explosion_hitstop_ticks)
+	world.weapon_exploded.emit(pos, p.owner_id)
+	for pl: Player in players:
+		if not pl.alive or pl.player_id == p.owner_id or pl.is_invulnerable():
+			continue
+		var offset: Vector2 = pl.global_position - pos
+		if offset.length() > explosion_radius + 6.0:
+			continue
+		var dir: Vector2 = offset.normalized() if offset.length() > 0.5 else Vector2.UP
+		var lethal: bool = pl.take_hit(explosion_damage, dir, p.owner_id, explosion_knockback_mult)
+		world.player_hit.emit(pl.player_id, pl.global_position, dir, explosion_damage)
+		if lethal:
+			world.add_hitstop(kill_hitstop_ticks)
+			world.kill_player(pl)
 
 
 ## Bounces `p` off `pl`'s back shield toward whoever fired it; `pl` becomes the owner.
+## How it bounces depends on the bullet class:
+## - PHYSICAL: mirrored around the shield's face, plus the deflector's own velocity.
+## - ENERGY: sent straight back toward whoever fired it.
 func _shield_reflect(p: Projectile, pl: Player, contact: Vector2) -> void:
-	var shooter: Player = world.get_player(p.owner_id)
-	var dir: Vector2
-	if shooter != null and shooter.alive:
-		dir = (shooter.global_position - contact).normalized()
+	var speed: float = p.velocity.length() * pl.tuning.shield_reflect_speed_mult
+	if p.shot_class == WeaponDef.ShotClass.PHYSICAL:
+		var n: Vector2 = pl.shield_normal()
+		var v: Vector2 = p.velocity
+		# Mirror off the shield face; if it somehow isn't moving into it, push it out.
+		var out: Vector2 = (v.bounce(n) if v.dot(n) < 0.0 else n).normalized()
+		p.velocity = out * inherited_speed(speed, out, pl.velocity, deflector_inherit_velocity)
 	else:
-		dir = -p.velocity.normalized()
-	if dir.length_squared() < 0.0001:
-		dir = Vector2(-pl.facing, 0)
-	var speed: float = minf(p.velocity.length() * pl.tuning.shield_reflect_speed_mult, max_speed)
-	p.velocity = dir * speed
+		var shooter: Player = world.get_player(p.owner_id)
+		var dir: Vector2
+		if shooter != null and shooter.alive:
+			dir = (shooter.global_position - contact).normalized()
+		else:
+			dir = -p.velocity.normalized()
+		if dir.length_squared() < 0.0001:
+			dir = Vector2(-pl.facing, 0)
+		p.velocity = dir * minf(speed, max_speed)
+	var dir_out: Vector2 = p.velocity.normalized()
 	p.owner_id = pl.player_id
 	p.state = Projectile.State.DEFLECTED
 	p.deflect_count += 1
 	p.damage = roundi(p.damage * deflect_damage_mult)
 	p.age_ticks = 0
+	p.hit_ids.clear()
 	p.position = contact
 	p.refresh_visual()
 	world.add_hitstop(pl.tuning.shield_hitstop_ticks)
-	world.projectile_blocked.emit(contact, dir, pl.player_id)
+	world.projectile_blocked.emit(contact, dir_out, pl.player_id)
+
+
+## Punch reflect: physical shots touched by `pl`'s fist (segment from -> to) fly back
+## along the punch, plus the puncher's velocity. Returns how many were sent back.
+func punch_reflect(pl: Player, from: Vector2, to: Vector2, dir: Vector2) -> int:
+	var count: int = 0
+	for p: Projectile in projectiles:
+		if not p.alive or p.kind != Projectile.Kind.BULLET or p.state == Projectile.State.HELD:
+			continue
+		if p.shot_class != WeaponDef.ShotClass.PHYSICAL or p.owner_id == pl.player_id:
+			continue
+		if not Collide.segment_circle(from, to, p.position, pl.tuning.punch_radius + p.radius):
+			continue
+		var speed: float = maxf(p.velocity.length() * punch_reflect_speed_mult, punch_min_speed)
+		p.velocity = dir * inherited_speed(speed, dir, pl.velocity, deflector_inherit_velocity)
+		p.owner_id = pl.player_id
+		p.state = Projectile.State.DEFLECTED
+		p.deflect_count += 1
+		p.damage = roundi(p.damage * deflect_damage_mult)
+		p.age_ticks = 0
+		p.hit_ids.clear()
+		p.refresh_visual()
+		world.projectile_blocked.emit(p.position, p.velocity.normalized(), pl.player_id)
+		count += 1
+	if count > 0:
+		world.add_hitstop(punch_reflect_hitstop_ticks)
+	return count
 
 
 func _grab(p: Projectile, pl: Player) -> void:
@@ -149,12 +416,32 @@ func _grab(p: Projectile, pl: Player) -> void:
 	world.projectile_grabbed.emit(p.position, pl.player_id)
 
 
+## Speed of a shot travelling along `dir` at `speed` after inheriting `mover_velocity`.
+## Only the part of the mover's velocity ALONG the shot's direction counts, so inheriting
+## changes how fast it goes, never where it goes (moving backward slows it down).
+func inherited_speed(speed: float, dir: Vector2, mover_velocity: Vector2, factor: float) -> float:
+	var along: float = mover_velocity.dot(dir) * factor
+	return clampf(speed + along, speed * inherit_min_speed_mult, max_speed)
+
+
+## Damage a shot deals right now: physical shots hit harder the faster they move.
+func damage_of(p: Projectile) -> int:
+	if p.shot_class != WeaponDef.ShotClass.PHYSICAL or p.base_speed <= 0.0:
+		return p.damage
+	var mult: float = clampf(p.velocity.length() / p.base_speed, physical_damage_min_mult, physical_damage_max_mult)
+	return maxi(roundi(p.damage * mult), 1)
+
+
 func _hit(p: Projectile, pl: Player) -> void:
 	var dir: Vector2 = p.velocity.normalized()
-	var lethal: bool = pl.take_hit(p.damage, dir, p.owner_id)
-	p.alive = false
+	var damage: int = damage_of(p)
+	var lethal: bool = pl.take_hit(damage, dir, p.owner_id, p.knockback_mult)
+	if p.piercing:
+		p.hit_ids.append(pl.player_id)  # keeps flying; each player is hit once
+	else:
+		p.alive = false
 	world.add_hitstop(kill_hitstop_ticks if lethal else hit_hitstop_ticks)
-	world.player_hit.emit(pl.player_id, p.position, dir, p.damage)
+	world.player_hit.emit(pl.player_id, p.position, dir, damage)
 	if lethal:
 		world.kill_player(pl)
 

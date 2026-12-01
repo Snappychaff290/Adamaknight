@@ -30,7 +30,8 @@ static func register_actions() -> void:
 	_mouse(0, "shoot", MOUSE_BUTTON_LEFT)
 	_mouse(0, "roll", MOUSE_BUTTON_RIGHT)
 	_key(0, "grab", KEY_E)
-	_key(0, "grab", KEY_F)
+	_key(0, "switch_weapon", KEY_Q)
+	_key(0, "throw_weapon", KEY_F)
 	_pad(0, InputActions.pad_device(0))
 
 	# --- P2 gamepad 0 ---
@@ -45,10 +46,12 @@ static func register_actions() -> void:
 	_key(1, "shoot", KEY_SLASH)
 	_key(1, "roll", KEY_COMMA)
 	_key(1, "grab", KEY_M)
+	_key(1, "switch_weapon", KEY_N)
+	_key(1, "throw_weapon", KEY_B)
 
 
 ## Standard twin-stick layout. Left stick/D-pad move, right stick aim, A jump,
-## RB (R1) shoot, LT (L2) grab, LB (L1) roll. RT (R2) is free.
+## RB (R1) shoot, LT (L2) grab, LB (L1) roll, Y switch weapon, RT (R2) throw weapon.
 static func _pad(player: int, device: int) -> void:
 	_axis(player, "move_left", device, JOY_AXIS_LEFT_X, -1.0)
 	_axis(player, "move_right", device, JOY_AXIS_LEFT_X, 1.0)
@@ -65,6 +68,8 @@ static func _pad(player: int, device: int) -> void:
 	_button(player, "jump", device, JOY_BUTTON_A)
 	_button(player, "shoot", device, JOY_BUTTON_RIGHT_SHOULDER)
 	_axis(player, "grab", device, JOY_AXIS_TRIGGER_LEFT, 1.0)
+	_button(player, "switch_weapon", device, JOY_BUTTON_Y)
+	_axis(player, "throw_weapon", device, JOY_AXIS_TRIGGER_RIGHT, 1.0)
 	_button(player, "roll", device, JOY_BUTTON_LEFT_SHOULDER)
 
 

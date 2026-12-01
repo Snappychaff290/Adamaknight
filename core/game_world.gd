@@ -7,7 +7,20 @@ extends Node2D
 ## Signals are for visual-only listeners (FX, audio, HUD). Listeners must never mutate
 ## simulation state.
 
-signal projectile_fired(pos: Vector2, dir: Vector2, owner_id: int)
+signal projectile_fired(pos: Vector2, dir: Vector2, owner_id: int, weapon_id: int)
+## An instant beam was drawn from `from` to `to`.
+signal beam_fired(from: Vector2, to: Vector2, owner_id: int)
+## One tick of a reflected beam sweeping out of `owner_id`'s shield.
+signal beam_swept(from: Vector2, to: Vector2, owner_id: int)
+## `pos` is where the fist ended up; `hit_surface` = it struck level geometry.
+signal player_punched(player_id: int, pos: Vector2, dir: Vector2, hit_surface: bool, hit_player: bool)
+signal weapon_thrown(pos: Vector2, dir: Vector2, player_id: int)
+signal weapon_exploded(pos: Vector2, owner_id: int)
+signal weapon_picked_up(player_id: int, pos: Vector2, weapon_id: int)
+signal weapon_switched(player_id: int)
+signal weapon_reload_started(player_id: int)
+## Pulled the trigger on a completely empty weapon.
+signal weapon_dry_fired(player_id: int)
 ## A projectile bounced off `player_id`'s back shield.
 signal projectile_blocked(pos: Vector2, dir: Vector2, player_id: int)
 signal player_rolled(player_id: int, pos: Vector2, dir: int)
@@ -35,6 +48,8 @@ signal match_won(player_id: int)
 ## reset once match_reset_ticks have passed.
 @export var kills_to_win: int = 5
 @export var match_reset_ticks: int = 240
+## Weapons every player spawns (and respawns) with: see Weapons for ids.
+@export var start_weapons: Array[int] = [Weapons.PELLET]
 ## Players below this y die (fell out of the level).
 @export var kill_y: float = 1000.0
 
@@ -48,6 +63,7 @@ var players: Array[Player] = []
 var scores: Array[int] = []
 var rng := RandomNumberGenerator.new()
 var projectiles: ProjectileManager
+var pickups: PickupManager
 
 ## Simulation pacing: sim ticks per physics frame (1 = normal speed, 0.05 = nearly
 ## frozen). Set by SlowMotion. This only changes WHEN step() runs in real time, never what
@@ -72,10 +88,14 @@ func _init() -> void:
 	projectiles = ProjectileManager.new()
 	projectiles.name = "Projectiles"
 	projectiles.world = self
+	pickups = PickupManager.new()
+	pickups.name = "Pickups"
+	pickups.world = self
 
 
 func _ready() -> void:
 	rng.seed = rng_seed
+	add_child(pickups)
 	add_child(projectiles)
 
 
@@ -84,6 +104,7 @@ func add_player(p: Player) -> void:
 	scores.append(0)
 	_carried.append(PlayerInput.new())
 	add_child(p)
+	p.reset_loadout(start_weapons)
 	move_child(projectiles, -1)
 
 
@@ -174,6 +195,7 @@ func step(inputs: Array[PlayerInput]) -> void:
 		_carried[i].clear_presses()
 		players[i].simulate(inp, self)
 	projectiles.tick(players)
+	pickups.tick(players)
 	for p: Player in players:
 		if p.alive and p.global_position.y > kill_y:
 			kill_player(p)
@@ -183,18 +205,70 @@ func add_hitstop(ticks: int) -> void:
 	hitstop_ticks = maxi(hitstop_ticks, ticks)
 
 
-## Fires `p`'s gun and returns the actual shot direction (after spread), which the
-## player uses for recoil. A muzzle inside a wall still fires (and still recoils).
-func spawn_shot(p: Player) -> Vector2:
-	var spread: float = deg_to_rad(p.tuning.shot_spread_degrees)
+## Fires weapon `weapon_id` from `p` and returns the actual shot direction (after spread),
+## which the player uses for recoil. A muzzle inside a wall still fires (and still recoils).
+func fire_weapon(p: Player, weapon_id: int) -> Vector2:
+	var def: WeaponDef = Weapons.get_def(weapon_id)
+	var spread: float = deg_to_rad(def.spread_degrees)
 	var dir: Vector2 = p.aim.rotated(rng.randf_range(-spread, spread))
 	var muzzle: Vector2 = p.global_position + dir * p.tuning.muzzle_distance
 	if not projectiles.raycast_world(p.global_position, muzzle).is_empty():
 		projectile_hit_wall.emit(muzzle, -dir)
 		return dir
-	projectiles.spawn(p.player_id, muzzle, dir * p.tuning.shot_speed, p.tuning.shot_damage)
-	projectile_fired.emit(muzzle, dir, p.player_id)
+	if def.hitscan:
+		projectiles.fire_beam(weapon_id, p.player_id, muzzle, dir, players)
+	else:
+		projectiles.spawn_from_weapon(weapon_id, p.player_id, muzzle, dir, p.velocity)
+	projectile_fired.emit(muzzle, dir, p.player_id, weapon_id)
 	return dir
+
+
+## Unarmed punch along `p`'s aim. Hits players in reach (a roll shield doesn't block
+## fists). Striking a surface pushes the puncher off it; otherwise they lunge slightly.
+func punch(p: Player) -> void:
+	var dir: Vector2 = p.aim
+	var from: Vector2 = p.global_position
+	var to: Vector2 = from + dir * p.tuning.punch_reach
+	var wall: Dictionary = projectiles.raycast_world(from, to)
+	if not wall.is_empty():
+		to = wall["position"]
+	# Physical shots in the fist's path get punched back.
+	projectiles.punch_reflect(p, from, to, dir)
+	var hit_player: bool = false
+	for other: Player in players:
+		if other == p or not other.alive or other.is_invulnerable():
+			continue
+		if not Collide.segment_rect(from, to, other.hurtbox().grow(p.tuning.punch_radius)):
+			continue
+		hit_player = true
+		var lethal: bool = other.take_hit(p.tuning.punch_damage, dir, p.player_id, p.tuning.punch_knockback_mult)
+		add_hitstop(projectiles.kill_hitstop_ticks if lethal else projectiles.hit_hitstop_ticks)
+		player_hit.emit(other.player_id, other.global_position, dir, p.tuning.punch_damage)
+		if lethal:
+			kill_player(other)
+	if not wall.is_empty():
+		p.velocity -= dir * p.tuning.punch_surface_boost  # push off the surface
+		p.jump_cut_armed = false
+	else:
+		p.velocity += dir * p.tuning.punch_lunge
+	player_punched.emit(p.player_id, to, dir, not wall.is_empty(), hit_player)
+
+
+## Throws `p`'s current weapon (full or empty) along its aim. It explodes on impact.
+func throw_weapon(p: Player) -> void:
+	var from: Vector2 = p.global_position + p.aim * p.tuning.muzzle_distance
+	if not projectiles.raycast_world(p.global_position, from).is_empty():
+		from = p.global_position  # hand is inside a wall: release from the body instead
+	# Throw speed: halved in the first half of a dodge roll, doubled in the second half.
+	var mult: float = 1.0
+	if p.action == Player.Action.ROLLING:
+		var first_half: bool = p.roll_progress < p.tuning.roll_ticks * 0.5
+		mult = projectiles.roll_throw_early_mult if first_half else projectiles.roll_throw_late_mult
+	# The thrower's own velocity carries into the throw.
+	var throw_velocity: Vector2 = p.aim * projectiles.weapon_throw_speed * mult \
+		+ p.velocity * projectiles.throw_inherit_velocity
+	projectiles.spawn_thrown_weapon(p.current_weapon_id(), p.player_id, from, throw_velocity)
+	weapon_thrown.emit(from, p.aim, p.player_id)
 
 
 func kill_player(p: Player) -> void:
@@ -233,4 +307,5 @@ func respawn_player(p: Player) -> void:
 			best_dist = nearest
 			best = sp
 	p.respawn(best)
+	p.reset_loadout(start_weapons)
 	player_respawned.emit(p.player_id, best)

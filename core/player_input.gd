@@ -8,6 +8,10 @@ const JUMP: int = 1
 const SHOOT: int = 2
 const ROLL: int = 4
 const GRAB: int = 8
+## Cycle to the next weapon in the inventory.
+const SWITCH: int = 16
+## Throw the current weapon.
+const THROW: int = 32
 
 ## Movement axes, each in [-1, 1] (+y is down).
 var move: Vector2 = Vector2.ZERO
@@ -27,6 +31,10 @@ var roll_held: bool = false
 var roll_pressed: bool = false
 var grab_held: bool = false
 var grab_pressed: bool = false
+var switch_held: bool = false
+var switch_pressed: bool = false
+var throw_held: bool = false
+var throw_pressed: bool = false
 
 
 func set_buttons(held: int, pressed: int) -> void:
@@ -34,18 +42,22 @@ func set_buttons(held: int, pressed: int) -> void:
 	shoot_held = (held & SHOOT) != 0
 	roll_held = (held & ROLL) != 0
 	grab_held = (held & GRAB) != 0
+	switch_held = (held & SWITCH) != 0
+	throw_held = (held & THROW) != 0
 	jump_pressed = (pressed & JUMP) != 0
 	shoot_pressed = (pressed & SHOOT) != 0
 	roll_pressed = (pressed & ROLL) != 0
 	grab_pressed = (pressed & GRAB) != 0
+	switch_pressed = (pressed & SWITCH) != 0
+	throw_pressed = (pressed & THROW) != 0
 
 
 func held_mask() -> int:
-	return _mask(jump_held, shoot_held, roll_held, grab_held)
+	return _mask(jump_held, shoot_held, roll_held, grab_held, switch_held, throw_held)
 
 
 func pressed_mask() -> int:
-	return _mask(jump_pressed, shoot_pressed, roll_pressed, grab_pressed)
+	return _mask(jump_pressed, shoot_pressed, roll_pressed, grab_pressed, switch_pressed, throw_pressed)
 
 
 func copy() -> PlayerInput:
@@ -59,7 +71,7 @@ func copy() -> PlayerInput:
 
 
 ## OR the "just pressed" flags of `other` into this input (used to keep presses made
-## during hitstop so they are not lost).
+## during hitstop / slow motion so they are not lost).
 func merge_presses_from(other: PlayerInput) -> void:
 	set_buttons(held_mask(), pressed_mask() | other.pressed_mask())
 
@@ -74,6 +86,6 @@ func equals(other: PlayerInput) -> bool:
 		and held_mask() == other.held_mask() and pressed_mask() == other.pressed_mask()
 
 
-static func _mask(j: bool, s: bool, p: bool, g: bool) -> int:
-	return (JUMP if j else 0) | (SHOOT if s else 0) | (ROLL if p else 0) \
-		| (GRAB if g else 0)
+static func _mask(j: bool, s: bool, r: bool, g: bool, w: bool, t: bool) -> int:
+	return (JUMP if j else 0) | (SHOOT if s else 0) | (ROLL if r else 0) \
+		| (GRAB if g else 0) | (SWITCH if w else 0) | (THROW if t else 0)

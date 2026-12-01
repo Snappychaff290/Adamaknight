@@ -41,6 +41,7 @@ var sfx: Sfx
 var _flash_tweens: Dictionary = {}
 var _rng := RandomNumberGenerator.new()  # visual-only randomness
 var _wall_dust_timer: float = 0.0
+var _charge_sfx_timer: float = 0.0
 
 const DUST := Color(0.62, 0.58, 0.54)
 
@@ -49,6 +50,15 @@ func setup(game_world: GameWorld, shake_camera: ShakeCamera) -> void:
 	world = game_world
 	camera = shake_camera
 	world.projectile_fired.connect(_on_fired)
+	world.weapon_thrown.connect(_on_weapon_thrown)
+	world.player_punched.connect(_on_player_punched)
+	world.beam_fired.connect(_on_beam_fired)
+	world.beam_swept.connect(_on_beam_swept)
+	world.weapon_exploded.connect(_on_weapon_exploded)
+	world.weapon_picked_up.connect(_on_weapon_picked_up)
+	world.weapon_switched.connect(_on_weapon_switched)
+	world.weapon_reload_started.connect(_on_weapon_reload_started)
+	world.weapon_dry_fired.connect(_on_weapon_dry_fired)
 	world.projectile_blocked.connect(_on_blocked)
 	world.player_rolled.connect(_on_rolled)
 	world.projectile_grabbed.connect(_on_grabbed)
@@ -77,19 +87,98 @@ func _ready() -> void:
 
 # ------------------------------------------------------------------ projectiles
 
-func _on_fired(pos: Vector2, dir: Vector2, owner_id: int) -> void:
+func _on_fired(pos: Vector2, dir: Vector2, owner_id: int, weapon_id: int) -> void:
 	var c: Color = Palette.player_color(owner_id)
+	var big: bool = weapon_id != Weapons.PELLET
 	_muzzle_flash(pos, dir, c)
-	_light_flash(pos, c.lerp(Color.WHITE, 0.5), 3.0, 0.9, 0.06)
-	Sparks.burst(self, pos, dir, c.lerp(Color.WHITE, 0.4), 5, 25.0, 110.0, 0.2)
-	# Shell casing ejected up and backwards.
-	var eject := Vector2(-dir.x * 50.0 + _rng.randf_range(-20.0, 20.0), _rng.randf_range(-130.0, -80.0))
-	debris.add_casing(pos - dir * 6.0, eject)
+	_light_flash(pos, c.lerp(Color.WHITE, 0.5), 3.0 if big else 1.6, 0.9 if big else 0.5, 0.06)
+	Sparks.burst(self, pos, dir, c.lerp(Color.WHITE, 0.4), 5 if big else 2, 25.0, 110.0, 0.2)
 	var p: Player = world.get_player(owner_id)
 	if p != null:
-		p.visual_gun_kick(4.0)
-	_kick(-dir, kick_fire)
-	sfx.play("shoot", _rng.randf_range(0.94, 1.06))
+		p.visual_gun_kick(4.0 if big else 2.0)
+	match weapon_id:
+		Weapons.PELLET:
+			# Shell casing ejected up and backwards.
+			var eject := Vector2(-dir.x * 50.0 + _rng.randf_range(-20.0, 20.0), _rng.randf_range(-130.0, -80.0))
+			debris.add_casing(pos - dir * 6.0, eject)
+			_kick(-dir, kick_fire * 0.5)
+			sfx.play("pellet", _rng.randf_range(0.92, 1.08))
+		Weapons.BEAM:
+			RingPop.spawn(self, pos, Color.WHITE, 3.0, 18.0, 0.15)
+			_kick(-dir, kick_fire * 3.0)
+			if camera != null:
+				camera.add_trauma(0.15)
+			sfx.play("beam")
+		_:
+			_kick(-dir, kick_fire * 1.5)
+			sfx.play("shoot", _rng.randf_range(0.94, 1.06))
+
+
+func _on_beam_fired(from: Vector2, to: Vector2, owner_id: int) -> void:
+	var c: Color = Palette.player_color(owner_id)
+	BeamFlash.spawn(self, from, to, c, 4.0, 0.2)
+	_light_flash(to, c.lerp(Color.WHITE, 0.5), 2.5, 0.9, 0.15)
+	_light_flash(from.lerp(to, 0.5), c, 1.5, 1.4, 0.12)
+
+
+func _on_beam_swept(from: Vector2, to: Vector2, owner_id: int) -> void:
+	# One thin flash per tick; held longer in slow motion so the sweep doesn't flicker.
+	var seconds: float = clampf(0.05 / maxf(world.time_scale, 0.05), 0.05, 0.6)
+	BeamFlash.spawn(self, from, to, Palette.player_color(owner_id), 2.5, seconds)
+	Sparks.burst(self, to, (from - to).normalized(), Color.WHITE, 2, 60.0, 90.0, 0.15)
+
+
+func _on_player_punched(player_id: int, pos: Vector2, dir: Vector2, hit_surface: bool, hit_player: bool) -> void:
+	var p: Player = world.get_player(player_id)
+	if p != null:
+		p.visual_punch()
+	if hit_surface:
+		# Pushing off a surface: dust + a pop where the fist landed.
+		Sparks.burst(self, pos, -dir, DUST, 8, 70.0, 110.0, 0.25)
+		RingPop.spawn(self, pos, Color.WHITE, 2.0, 12.0, 0.12)
+		_kick(dir, 2.5)
+	elif not hit_player:
+		Sparks.burst(self, pos, dir, Color(1, 1, 1, 0.8), 3, 20.0, 90.0, 0.12)  # whiff swoosh
+	sfx.play("punch", 1.0 if (hit_surface or hit_player) else 1.4)
+
+
+func _on_weapon_thrown(pos: Vector2, dir: Vector2, _player_id: int) -> void:
+	Sparks.burst(self, pos, dir, Color(0.9, 0.9, 0.9), 4, 30.0, 120.0, 0.2)
+	sfx.play("throw", 0.8)
+
+
+func _on_weapon_exploded(pos: Vector2, owner_id: int) -> void:
+	var c: Color = Palette.player_color(owner_id)
+	RingPop.spawn(self, pos, Color.WHITE, 4.0, 34.0, 0.2)
+	RingPop.spawn(self, pos, Color(1.0, 0.7, 0.3), 2.0, 26.0, 0.3)
+	Sparks.burst(self, pos, Vector2.UP, Color(1.0, 0.75, 0.35), 26, 180.0, 240.0, 0.5)
+	Sparks.burst(self, pos, Vector2.UP, c, 10, 180.0, 160.0, 0.4)
+	_light_flash(pos, Color(1.0, 0.75, 0.45), 3.5, 1.6, 0.25)
+	debris.add_mark(pos)
+	_kick(Vector2.UP, 5.0)
+	if camera != null:
+		camera.add_trauma(0.3)
+	sfx.play("explode")
+
+
+func _on_weapon_picked_up(player_id: int, pos: Vector2, weapon_id: int) -> void:
+	var def: WeaponDef = Weapons.get_def(weapon_id)
+	RingPop.spawn(self, pos, def.color, 10.0, 3.0, 0.12)
+	Sparks.burst(self, pos, Vector2.UP, def.color, 8, 180.0, 70.0, 0.3)
+	_flash_player(player_id, 0.35, 0.0)
+	sfx.play("pickup")
+
+
+func _on_weapon_switched(_player_id: int) -> void:
+	sfx.play("switch")
+
+
+func _on_weapon_reload_started(_player_id: int) -> void:
+	sfx.play("reload")
+
+
+func _on_weapon_dry_fired(_player_id: int) -> void:
+	sfx.play("dry")
 
 
 func _on_blocked(pos: Vector2, dir: Vector2, player_id: int) -> void:
@@ -194,6 +283,7 @@ func _on_wall_bounced(player_id: int, wall_pos: Vector2, away_dir: int, speed: f
 
 
 func _process(delta: float) -> void:
+	_charge_sounds(delta)
 	# Dust trickling off the wall while wall-sliding.
 	_wall_dust_timer -= delta
 	if _wall_dust_timer > 0.0:
@@ -203,6 +293,23 @@ func _process(delta: float) -> void:
 		if p.alive and p.wall_sliding:
 			var pos: Vector2 = p.global_position + Vector2(p.wall_dir * Player.BODY_SIZE.x * 0.5, -4)
 			Sparks.burst(self, pos, Vector2(-p.wall_dir, -0.5), DUST, 2, 40.0, 30.0, 0.25)
+
+
+## Charge-up cue: blips that rise in pitch (and speed up) as a charge weapon fills.
+func _charge_sounds(delta: float) -> void:
+	_charge_sfx_timer -= delta
+	if _charge_sfx_timer > 0.0:
+		return
+	for p: Player in world.players:
+		var def: WeaponDef = p.current_weapon()
+		if not p.alive or def == null or def.charge_ticks <= 0 or p.charge <= 0:
+			continue
+		if p.charge >= def.charge_ticks:
+			continue  # fully charged: silent, the glow shows it's ready
+		var ratio: float = float(p.charge) / float(def.charge_ticks)
+		sfx.play("charge", lerpf(0.7, 2.2, ratio))
+		_charge_sfx_timer = lerpf(0.09, 0.04, ratio)
+		return
 
 
 func _on_slid(_player_id: int, feet_pos: Vector2, dir: int) -> void:

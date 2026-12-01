@@ -6,7 +6,7 @@ const PLAYER_COUNT: int = 2
 const BASE_ACTIONS := [
 	"move_left", "move_right", "move_up", "move_down",
 	"aim_left", "aim_right", "aim_up", "aim_down",
-	"jump", "shoot", "roll", "grab",
+	"jump", "shoot", "roll", "grab", "switch_weapon", "throw_weapon",
 ]
 
 

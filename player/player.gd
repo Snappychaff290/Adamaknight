@@ -13,6 +13,8 @@ const SHIELD_SIZE: Vector2 = Vector2(3, 14)
 const SHIELD_OFFSET: float = 6.5
 ## Ground speed above which reversing direction counts as a skid turn.
 const TURN_SKID_SPEED: float = 70.0
+## Inventory slots: one gun at a time. Throw it to be able to pick up another.
+const MAX_WEAPONS: int = 1
 ## Squash pose held while sliding (visual only).
 const SLIDE_POSE: Vector2 = Vector2(1.25, 0.65)
 const HIT_FLASH_SHADER: Shader = preload("res://fx/hit_flash.gdshader")
@@ -55,6 +57,17 @@ var last_attacker_id: int = -1
 var roll_buffer_left: int = 0
 var grab_buffer_left: int = 0
 var shoot_buffer_left: int = 0
+## Inventory: parallel arrays, one entry per carried weapon.
+var weapon_ids: Array[int] = []
+## Rounds left in each weapon's current clip.
+var weapon_ammo: Array[int] = []
+## Spare clips left for each weapon.
+var weapon_clips: Array[int] = []
+var weapon_index: int = 0
+## Ticks left on the current weapon's reload (0 = not reloading).
+var reload_left: int = 0
+## Charge built up on a charge weapon (ticks).
+var charge: int = 0
 var was_on_floor: bool = false
 ## Crouching / sliding on the ground (low friction, no running input). Any speed.
 var sliding: bool = false
@@ -86,6 +99,8 @@ var _render_alpha: float = 1.0
 var _squash: Vector2 = Vector2.ONE
 ## Pixels the gun is currently kicked back along the aim.
 var _gun_kick: float = 0.0
+## 1 right after a punch, decaying to 0 (drives the fist animation).
+var _punch_anim: float = 0.0
 var _shield_visual: Node2D
 var _light: PointLight2D
 
@@ -440,15 +455,129 @@ func _update_action(input: PlayerInput, world: GameWorld, can_control: bool) -> 
 			_set_action(Action.GRAB_ACTIVE, tuning.grab_active_ticks)
 	# Shooting works when idle and during a dodge roll (not while grabbing/recovering).
 	var can_shoot: bool = action == Action.NONE or action == Action.ROLLING
-	if can_shoot and not threw_with_shoot and shoot_cooldown_left == 0 and (shoot_buffer_left > 0 or (tuning.shoot_auto_fire and input.shoot_held)):
+	_update_weapon(input, world, can_shoot and not threw_with_shoot)
+
+
+# ------------------------------------------------------------------ weapons
+
+func current_weapon() -> WeaponDef:
+	if weapon_ids.is_empty():
+		return null
+	return Weapons.get_def(weapon_ids[weapon_index])
+
+
+func current_weapon_id() -> int:
+	return -1 if weapon_ids.is_empty() else weapon_ids[weapon_index]
+
+
+## Adds a full weapon to the inventory. Returns false if there is no free slot.
+func give_weapon(weapon_id: int) -> bool:
+	var def: WeaponDef = Weapons.get_def(weapon_id)
+	if def == null or weapon_ids.size() >= MAX_WEAPONS:
+		return false
+	weapon_ids.append(weapon_id)
+	weapon_ammo.append(def.clip_size)
+	weapon_clips.append(maxi(def.clips - 1, 0))
+	if weapon_ids.size() == 1:
+		weapon_index = 0
+	return true
+
+
+func reset_loadout(ids: Array[int]) -> void:
+	weapon_ids.clear()
+	weapon_ammo.clear()
+	weapon_clips.clear()
+	weapon_index = 0
+	reload_left = 0
+	charge = 0
+	for weapon_id: int in ids:
+		give_weapon(weapon_id)
+
+
+## True when the current weapon has no rounds and no clips left (only good for throwing).
+func weapon_is_empty() -> bool:
+	return not weapon_ids.is_empty() and weapon_ammo[weapon_index] <= 0 and weapon_clips[weapon_index] <= 0
+
+
+func _remove_current_weapon() -> void:
+	weapon_ids.remove_at(weapon_index)
+	weapon_ammo.remove_at(weapon_index)
+	weapon_clips.remove_at(weapon_index)
+	weapon_index = 0 if weapon_ids.is_empty() else weapon_index % weapon_ids.size()
+	reload_left = 0
+	charge = 0
+
+
+## Switching, throwing, reloading, charging and firing the current weapon.
+func _update_weapon(input: PlayerInput, world: GameWorld, can_act: bool) -> void:
+	if weapon_ids.is_empty():
+		charge = 0
+		# Empty hand: the shoot button punches.
+		if can_act and shoot_cooldown_left == 0 and shoot_buffer_left > 0:
+			shoot_buffer_left = 0
+			shoot_cooldown_left = tuning.punch_cooldown_ticks
+			world.punch(self)
+		return
+	if can_act and input.switch_pressed and weapon_ids.size() > 1:
+		weapon_index = (weapon_index + 1) % weapon_ids.size()
+		reload_left = 0
+		charge = 0
 		shoot_buffer_left = 0
-		var shot_dir: Vector2 = world.spawn_shot(self)
-		# Recoil: an impulse opposite to the shot (shoot down to fly up).
-		var recoil: Vector2 = -shot_dir * tuning.shot_recoil
-		recoil.x *= _lateral_recoil_mult()
-		velocity += recoil
-		jump_cut_armed = false
-		shoot_cooldown_left = tuning.shoot_cooldown_ticks
+		world.weapon_switched.emit(player_id)
+	if can_act and input.throw_pressed:
+		world.throw_weapon(self)
+		_remove_current_weapon()
+		return
+
+	var def: WeaponDef = current_weapon()
+	# Empty clip: reload automatically if there is a spare clip.
+	if weapon_ammo[weapon_index] <= 0:
+		charge = 0
+		if weapon_clips[weapon_index] > 0:
+			if reload_left <= 0:
+				reload_left = maxi(def.reload_ticks, 1)
+				world.weapon_reload_started.emit(player_id)
+			else:
+				reload_left -= 1
+				if reload_left <= 0:
+					weapon_clips[weapon_index] -= 1
+					weapon_ammo[weapon_index] = def.clip_size
+		elif can_act and shoot_buffer_left > 0:
+			shoot_buffer_left = 0
+			world.weapon_dry_fired.emit(player_id)
+		return
+
+	if not can_act:
+		charge = 0
+		return
+	if shoot_cooldown_left > 0:
+		return
+	if def.charge_ticks > 0:
+		# Every shot must be charged: hold, then release once full.
+		if input.shoot_held:
+			charge = mini(charge + 1, def.charge_ticks)
+			if def.fire_on_full_charge and charge >= def.charge_ticks:
+				_fire(def, world)
+		else:
+			if charge >= def.charge_ticks:
+				_fire(def, world)
+			charge = 0
+		shoot_buffer_left = 0
+	elif shoot_buffer_left > 0 or (def.auto_fire and input.shoot_held):
+		_fire(def, world)
+
+
+func _fire(def: WeaponDef, world: GameWorld) -> void:
+	var shot_dir: Vector2 = world.fire_weapon(self, weapon_ids[weapon_index])
+	weapon_ammo[weapon_index] -= 1
+	# Recoil: an impulse opposite to the shot (shoot down to fly up).
+	var recoil: Vector2 = -shot_dir * def.recoil
+	recoil.x *= _lateral_recoil_mult()
+	velocity += recoil
+	jump_cut_armed = false
+	shoot_cooldown_left = def.cooldown_ticks
+	shoot_buffer_left = 0
+	charge = 0
 
 
 ## Sideways recoil shrinks the faster the player already moves sideways; vertical doesn't.
@@ -530,6 +659,15 @@ func _angle_for_progress(progress: float) -> float:
 	return roll_dir * _angle_step(progress) * (TAU / 8.0)
 
 
+## Direction the shield faces (outward from the body), turning smoothly with the roll.
+## A beam reflected by the shield leaves along this.
+func shield_normal() -> Vector2:
+	var angle: float = 0.0
+	if action == Action.ROLLING:
+		angle = roll_dir * roll_progress / float(maxi(tuning.roll_ticks, 1)) * TAU
+	return Vector2(-facing, 0).rotated(angle)
+
+
 ## Shield rect in the player's unrotated local frame (on the back, opposite `facing`).
 func shield_local_rect() -> Rect2:
 	var center := Vector2(-facing * SHIELD_OFFSET, 0)
@@ -580,14 +718,15 @@ func on_grab_success(projectile_id: int) -> void:
 
 
 ## Applies damage + knockback. Returns true if this hit was lethal.
-func take_hit(damage: int, dir: Vector2, attacker_id: int) -> bool:
+func take_hit(damage: int, dir: Vector2, attacker_id: int, knockback_mult: float = 1.0) -> bool:
 	if not alive or is_invulnerable():
 		return false
 	health = maxi(health - damage, 0)
 	last_attacker_id = attacker_id
 	var d: Vector2 = dir.normalized() if dir.length_squared() > 0.0001 else Vector2(-facing, 0)
-	velocity = Vector2(d.x * tuning.knockback_speed, d.y * tuning.knockback_speed * 0.5 - tuning.knockback_lift)
+	velocity = Vector2(d.x * tuning.knockback_speed, d.y * tuning.knockback_speed * 0.5 - tuning.knockback_lift) * knockback_mult
 	hitstun_left = tuning.hitstun_ticks
+	charge = 0
 	invuln_left = maxi(invuln_left, tuning.hit_invuln_ticks)
 	roll_buffer_left = 0
 	grab_buffer_left = 0
@@ -679,11 +818,21 @@ func apply_render_interpolation(alpha: float) -> void:
 	_render_alpha = alpha
 	if _visual != null:
 		_visual.position = (render_prev - global_position) * (1.0 - alpha)
+		# Charge cue: the whole body trembles harder as the charge builds.
+		var def: WeaponDef = current_weapon()
+		if alive and def != null and def.charge_ticks > 0 and charge > 0:
+			var shake: float = float(charge) / float(def.charge_ticks)
+			_visual.position += Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * shake
 
 
 ## Visual only: squash/stretch the sprite (e.g. (1.25, 0.75) = squashed flat).
 func visual_squash(scale_xy: Vector2) -> void:
 	_squash = scale_xy
+
+
+## Visual only: play the punch animation.
+func visual_punch() -> void:
+	_punch_anim = 1.0
 
 
 ## Visual only: kick the gun back along the aim by `pixels`.
@@ -697,6 +846,7 @@ func _process(delta: float) -> void:
 	var settle: float = 1.0 - exp(-16.0 * delta)
 	_squash = _squash.lerp(SLIDE_POSE if sliding and alive else Vector2.ONE, settle)
 	_gun_kick = lerpf(_gun_kick, 0.0, settle)
+	_punch_anim = maxf(_punch_anim - delta * 7.0, 0.0)
 	sprite.scale = _squash
 	# Keep the feet planted while squashed/stretched.
 	sprite.position = Vector2(0, (1.0 - _squash.y) * BODY_SIZE.y * 0.5)
@@ -710,11 +860,39 @@ func _process(delta: float) -> void:
 	_shield_visual.position = Vector2(-facing * SHIELD_OFFSET, 0)
 	_shield_visual.queue_redraw()
 	_light.visible = alive
+	# Charge cue: the player's light swells with the charge.
+	var charge_def: WeaponDef = current_weapon()
+	var charge_ratio: float = 0.0
+	if charge_def != null and charge_def.charge_ticks > 0:
+		charge_ratio = float(charge) / float(charge_def.charge_ticks)
+	_light.energy = 0.55 + 1.2 * charge_ratio
 	_overlay.queue_redraw()
 
 
 func _draw_overlay() -> void:
-	_overlay.draw_line(aim * (3.0 - _gun_kick), aim * (9.0 - _gun_kick), Color(0.85, 0.85, 0.9), 2.0)
+	var def: WeaponDef = current_weapon()
+	if def == null:
+		# Empty hand: a fist that shoots out along the aim when punching.
+		var fist: Vector2 = (aim * lerpf(6.0, tuning.punch_reach, _punch_anim)).round()
+		if _punch_anim > 0.0:
+			_overlay.draw_line(aim * 5.0, fist, Color(color, 0.6), 2.0)
+		_overlay.draw_rect(Rect2(fist - Vector2(2, 2), Vector2(4, 4)), color.lerp(Color.WHITE, 0.4 + 0.6 * _punch_anim))
+	if def != null:
+		var gun_from: Vector2 = aim * (3.0 - _gun_kick)
+		Weapons.draw_gun(_overlay, current_weapon_id(), gun_from, aim, 0.35 if weapon_is_empty() else 1.0)
+		var tip: Vector2 = gun_from + aim * def.gun_length
+		if def.charge_ticks > 0 and charge > 0:
+			# Charge cue: a glow at the muzzle that grows, then snaps white when ready.
+			var ratio: float = float(charge) / float(def.charge_ticks)
+			var is_full: bool = charge >= def.charge_ticks
+			# The glow grows to exactly the size of the ball it is about to fire.
+			_overlay.draw_circle(tip, lerpf(1.0, def.shot_radius, ratio), Color(1, 1, 1, 0.95) if is_full else Color(def.color, 0.4 + 0.5 * ratio))
+			if is_full:
+				_overlay.draw_arc(tip, def.shot_radius + 2.0, 0.0, TAU, 16, Color(1, 1, 1, 0.8), 1.0)
+		if reload_left > 0 and def.reload_ticks > 0:
+			# Reload cue: an arc above the head that fills up.
+			var done: float = 1.0 - float(reload_left) / float(def.reload_ticks)
+			_overlay.draw_arc(Vector2(0, -14), 3.0, -PI * 0.5, -PI * 0.5 + TAU * done, 12, Color(1, 1, 1, 0.8), 1.0)
 	_overlay.draw_rect(Rect2((aim * 24.0).round() - Vector2.ONE, Vector2(2, 2)), color)
 	match action:
 		Action.GRAB_ACTIVE:

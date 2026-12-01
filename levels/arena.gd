@@ -33,6 +33,9 @@ func _ready() -> void:
 	world.add_child(level)
 	_add_torches()
 
+	var pickup_points: Array[Vector2] = [Vector2(135, 261), Vector2(505, 261), Vector2(320, 201),
+		Vector2(80, 151), Vector2(560, 151)]
+	world.pickups.set_points(pickup_points)
 	world.spawn_points = [Vector2(100, 320), Vector2(540, 320), Vector2(320, 180), Vector2(85, 140), Vector2(555, 140)]
 	for i: int in 2:
 		var p := Player.new()

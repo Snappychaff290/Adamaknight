@@ -9,8 +9,8 @@ const STICK_AIM_DEADZONE: float = 0.4
 const MOVE_AIM_THRESHOLD: float = 0.5
 ## Raw left-stick values below this count as "not touching the stick".
 const PAD_DEADZONE: float = 0.25
-const BUTTON_BITS := [PlayerInput.JUMP, PlayerInput.SHOOT, PlayerInput.ROLL, PlayerInput.GRAB]
-const BUTTON_NAMES := ["jump", "shoot", "roll", "grab"]
+const BUTTON_BITS := [PlayerInput.JUMP, PlayerInput.SHOOT, PlayerInput.ROLL, PlayerInput.GRAB, PlayerInput.SWITCH, PlayerInput.THROW]
+const BUTTON_NAMES := ["jump", "shoot", "roll", "grab", "switch_weapon", "throw_weapon"]
 
 var _prev_held: Array[int] = []
 var _last_aim: Array[Vector2] = []

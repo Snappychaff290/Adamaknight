@@ -43,10 +43,48 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
 ## Mechanics (current)
 - Momentum-based run and jump (coyote time, jump buffer, variable height). **No dash**: speed
   and height come from tools. The main one is gun recoil.
-- Shoot in the aim direction (cooldown; auto-fire when held). Each shot adds `shot_recoil`
-  velocity opposite to the shot (shoot down to fly up, shoot backwards to speed up).
-  Shooting also works mid-roll. Sideways recoil is reduced the faster the player already moves sideways
-  (`recoil_lateral_halving_speed`); vertical recoil is never reduced.
+- **Weapons** (`weapons/`): each type is a `WeaponDef` resource (`weapons/*.tres`), referred
+  to by integer id (`Weapons.PELLET/LASER/BEAM`). Every shot can be reflected by a roll shield.
+  - **Pellet gun:** auto-fire, small catchable pellets with slight gravity, low recoil.
+    Pellets don't glow (`glow = false`: no light, no halo, lit only by the scene).
+  - **Laser gun:** every shot must be charged (hold, release when full). Not catchable.
+  - **Beam gun:** one beam per clip, then a reload. The beam is **hitscan**
+    (`ProjectileManager.fire_beam`): it hits everything along its whole path the instant it
+    fires and stops at walls. An active roll shield stops it and throws it back out as a
+    **sweep** (`ProjectileManager.sweeps`): a ray perpendicular to the shield
+    (`Player.shield_normal()`) fired every tick for `beam_sweep_ticks` or until the roll
+    ends, turning with the roll, doing `beam_sweep_damage_mult` of the damage once per victim. There is no
+    projectile, only a `beam_fired` signal that `BeamFlash` draws. Big recoil.
+- **Bullet classes** (`WeaponDef.shot_class`) decide how a shot is reflected:
+  - **PHYSICAL** (pellets): a roll shield mirrors it around the shield's face
+    (`Player.shield_normal()`). It can also be **punched** back along the punch
+    (`ProjectileManager.punch_reflect`). It inherits the shooter's velocity when fired
+    (`inherit_velocity`) and the deflector's velocity on every reflect or punch
+    (`deflector_inherit_velocity`). Only the component **along the shot's direction** is
+    inherited (`inherited_speed`), so it changes the speed and never the path. Damage scales
+    with speed / normal firing speed (`damage_of`, clamped by `physical_damage_*_mult`).
+  - **ENERGY** (laser): a shield sends it straight back toward whoever fired it.
+  - **BEAM** (beam gun): hitscan; a shield throws it back out as a sweep.
+- **Inventory & ammo:** one gun at a time (`Player.MAX_WEAPONS` = 1; pickups are only
+  taken while unarmed, so throw your gun to swap). Stored in parallel arrays
+  (`weapon_ids`, `weapon_ammo`, `weapon_clips`). A gun has `clips` clips of `clip_size`
+  rounds and reloads automatically (`reload_ticks`). When all are spent it is empty. Players
+  (re)spawn with `GameWorld.start_weapons`. `PickupManager` spawns random guns at fixed points.
+- **Throwing a gun** (full or empty): throw velocity = aim x `weapon_throw_speed` + the
+  thrower's own velocity. During a dodge roll the throw speed is halved in the first half
+  and doubled in the second half. It arcs and explodes on anything it touches (walls,
+  players, a roll shield). It can't be reflected or caught. The explosion hits everyone but
+  the thrower in `explosion_radius`, rolling or not. Thrown guns trigger slow motion at
+  `weapon_slowmo_factor` (half) strength.
+- **Punch:** with an empty hand the shoot button punches along the aim
+  (`GameWorld.punch`): it damages players in reach (shields don't block fists), pushes the
+  puncher off any surface it strikes (`punch_surface_boost`; punch the ground to pop up), or
+  gives a slight lunge (`punch_lunge`) when it hits no surface.
+- **Recoil:** each shot adds the weapon's `recoil` opposite to the shot (shoot down to fly
+  up). Sideways recoil is reduced the faster the player already moves sideways
+  (`recoil_lateral_halving_speed`); vertical recoil is never reduced. Shooting works mid-roll.
+- **Reflect chain:** each shield reflect multiplies speed (`shield_reflect_speed_mult`) and
+  damage (`deflect_damage_mult`), and the bullet shows the chain count ("x2", "x3", ...).
 - **Jump**: holding jump lowers gravity for the first `jump_hold_ticks` of the rise (higher
   jump). Releasing early cuts the jump short.
 - **Dodge roll**: doesn't move the player by itself. On the ground it adds a small forward
@@ -135,6 +173,7 @@ res://
   fx/            FxDirector, ShakeCamera, SlowMotion, Sparks, RingPop, Debris, Sfx, FxResources,
                  hit_flash.gdshader
   ai/            BotController (debug AI: produces PlayerInput, toggled with F1 in the arena)
+  weapons/       WeaponDef (+ pellet/laser/beam .tres), Weapons (registry), PickupManager
   ui/            Hud
   assets/        sprites/, audio/
   tests/         headless gameplay tests
@@ -157,7 +196,8 @@ It runs the following, and fails on any `ERROR`, `WARNING`, `FAIL` or non-zero e
 2. `"$GODOT" --headless --path "$PROJ" --quit-after 300` runs the main scene for 300 frames.
 3. `"$GODOT" --headless --path "$PROJ" res://tests/test_projectiles.tscn` runs the gameplay
    tests (roll-shield reflect, roll with shield turned away still hit, unshielded hit + hitstop,
-   grab/throw, grab whiff). It exits
+   grab/throw, grab whiff, laser not catchable, thrown gun explodes through a roll, clips
+   and reloads). It exits
    0 when all pass and 1 otherwise.
 
 New gameplay tests: drive `GameWorld.step()` with scripted `PlayerInput`s, with

@@ -1,0 +1,29 @@
+[gd_resource type="Resource" script_class="WeaponDef" format=3]
+
+[ext_resource type="Script" path="res://weapons/weapon_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+display_name = "BEAM"
+color = Color(0.6, 0.75, 1, 1)
+gun_length = 10.0
+auto_fire = false
+cooldown_ticks = 10
+charge_ticks = 0
+recoil = 380.0
+spread_degrees = 0.0
+clip_size = 1
+clips = 5
+reload_ticks = 70
+shot_class = 2
+hitscan = true
+beam_range = 900.0
+shot_speed = 900.0
+shot_damage = 40
+shot_radius = 2.0
+shot_gravity = 0.0
+catchable = false
+piercing = true
+beam_length = 46.0
+knockback_mult = 1.5
+lifetime_ticks = 90

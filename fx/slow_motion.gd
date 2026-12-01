@@ -105,16 +105,21 @@ func _is_grabbing(pl: Player) -> bool:
 	return pl.action == Player.Action.GRAB_ACTIVE or pl.action == Player.Action.HOLDING
 
 
-## Slowest time scale demanded by any projectile near any player it can hit.
+## Slowest time scale demanded by any projectile near any player it can hit. Each
+## projectile's slowdown is scaled by its slowmo_factor (thrown weapons slow time half as
+## much as bullets).
 func _target_scale() -> float:
-	var nearest: float = INF
+	var slowest: float = 1.0
 	for p: Projectile in world.projectiles.projectiles:
 		if not p.alive or p.state == Projectile.State.HELD:
 			continue
 		for pl: Player in world.players:
-			if pl.alive and pl.player_id != p.owner_id and not _is_grabbing(pl) and not pl.is_invulnerable():
-				nearest = minf(nearest, pl.global_position.distance_to(p.position))
-	if nearest >= near_radius:
-		return 1.0
-	var t: float = clampf((nearest - full_slow_radius) / maxf(near_radius - full_slow_radius, 0.001), 0.0, 1.0)
-	return lerpf(min_scale, 1.0, pow(t, falloff_power))
+			if not pl.alive or pl.player_id == p.owner_id or _is_grabbing(pl) or pl.is_invulnerable():
+				continue
+			var dist: float = pl.global_position.distance_to(p.position)
+			if dist >= near_radius:
+				continue
+			var t: float = clampf((dist - full_slow_radius) / maxf(near_radius - full_slow_radius, 0.001), 0.0, 1.0)
+			var full: float = lerpf(min_scale, 1.0, pow(t, falloff_power))
+			slowest = minf(slowest, lerpf(1.0, full, p.slowmo_factor))
+	return slowest

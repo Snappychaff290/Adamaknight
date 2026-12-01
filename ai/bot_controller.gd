@@ -41,6 +41,7 @@ var _plan: Plan = Plan.NONE
 var _plan_projectile: int = -1
 var _plan_tick: int = 0
 var _threat_impact_ticks: float = INF
+var _weapon_action_tick: int = -100
 
 
 func _init(seed_value: int = 4242) -> void:
@@ -124,13 +125,47 @@ func think(world: GameWorld, me: Player) -> PlayerInput:
 				held |= PlayerInput.GRAB
 			return _finish(-away_from_shot, move_x, held)
 
+	# --- Weapons: fetch one if unarmed; switch away from or throw empty guns.
+	var def: WeaponDef = me.current_weapon()
+	if def == null:
+		# Unarmed: punch if the target is in reach, otherwise go fetch a gun.
+		if dist < me.tuning.punch_reach + 8.0 and t % 24 < 12:
+			held |= PlayerInput.SHOOT
+		var pickup: Vector2 = world.pickups.nearest_available(me_pos)
+		if pickup != Vector2.INF:
+			move_x = signf(pickup.x - me_pos.x) if absf(pickup.x - me_pos.x) > 4.0 else 0.0
+			if on_floor and pickup.y < me_pos.y - 20.0 and t >= _jump_hold_until:
+				_jump_hold_until = t + 14
+				held |= PlayerInput.JUMP
+		return _finish(aim, move_x, held)
+	if me.weapon_is_empty():
+		if t - _weapon_action_tick > 20:
+			_weapon_action_tick = t
+			var has_loaded: bool = false
+			for slot: int in me.weapon_ids.size():
+				if me.weapon_ammo[slot] > 0 or me.weapon_clips[slot] > 0:
+					has_loaded = true
+			if has_loaded:
+				held |= PlayerInput.SWITCH
+			else:
+				# Lob the empty gun at the target (aim a bit high for the arc).
+				aim = (to_target + Vector2(0, -dist * 0.3)).normalized()
+				held |= PlayerInput.THROW
+		return _finish(aim, move_x, held)
+	var has_los: bool = world.projectiles.raycast_world(me_pos, target.global_position).is_empty()
+	if def.charge_ticks > 0:
+		# Charge weapon: hold until full, then release once there is a clear shot.
+		if me.charge < def.charge_ticks or not has_los:
+			held |= PlayerInput.SHOOT
+		return _finish(aim, move_x, held)
+
 	# --- Recoil climb: shoot straight down to reach targets well above.
 	var climbing: bool = not on_floor and to_target.y < -70.0 and me.velocity.y > -150.0
 	if climbing:
 		return _finish(Vector2.DOWN, move_x, held | PlayerInput.SHOOT)
 
 	# --- Shoot in bursts when there is line of sight.
-	if dist < 420.0 and world.projectiles.raycast_world(me_pos, target.global_position).is_empty():
+	if dist < 420.0 and has_los:
 		if t < _burst_until:
 			held |= PlayerInput.SHOOT
 		elif t >= _pause_until:
