@@ -1,0 +1,312 @@
+extends Control
+## Main menu: title page, level select (with match options) and a controls page.
+## Built in code. Navigate with mouse, keyboard (arrows / Enter / Esc) or gamepad
+## (d-pad or stick / A / B).
+
+const VIEW: Vector2 = Vector2(640, 360)
+const CONTROLS_TEXT: String = """Pick each player's input in MATCH SETUP.
+
+KEYBOARD + MOUSE
+  Move: A / D   Jump: W / Space   Crouch / slide: S   Aim: mouse
+  Shoot / punch: left click   Roll: right click   Grab: E   Throw gun: F
+
+KEYBOARD (ARROWS)
+  Move / aim: arrow keys   Jump: .   Shoot / punch: /   Roll: ,   Grab: M   Throw gun: B
+
+GAMEPAD
+  Move: left stick   Aim: right stick   Jump: A   Crouch / slide: stick down
+  Shoot / punch: R1   Roll: L1   Grab: L2   Throw gun: R2
+
+IN A MATCH
+  Pause: Esc or Start   Toggle AI on P2: F1   Fullscreen: F11 / Alt+Enter
+
+TIPS
+  Roll to spin your back shield into shots. Jump in mid-air for a kick.
+  Throw a gun: it explodes and knocks guns out of hands."""
+
+var _backdrop: LevelPreview
+var _page_main: Control
+var _page_levels: Control
+var _page_controls: Control
+var _preview: LevelPreview
+var _level_name: Label
+var _level_description: Label
+var _page_setup: Control
+var _goal_button: Button
+var _setup_continue: Button
+var _setup_warning: Label
+## Per slot: the type button (HUMAN / AI / OFF) and the input device button.
+var _kind_buttons: Array[Button] = []
+var _device_buttons: Array[Button] = []
+var _first_main_button: Button
+var _first_level_button: Button
+var _controls_back: Button
+var _level_buttons: Array[Button] = []
+
+
+func _ready() -> void:
+	size = VIEW
+	_backdrop = LevelPreview.new()
+	_backdrop.size = VIEW
+	_backdrop.show_markers = false
+	_backdrop.solid_color = Color(0.2, 0.18, 0.27)
+	_backdrop.back_color = Color(0.06, 0.05, 0.09)
+	_backdrop.set_level(GameSession.current_level())
+	add_child(_backdrop)
+
+	_page_main = _build_main_page()
+	_page_setup = _build_setup_page()
+	_page_levels = _build_level_page()
+	_page_controls = _build_controls_page()
+	_show_page(_page_main)
+
+
+# ------------------------------------------------------------------ pages
+
+func _build_main_page() -> Control:
+	var page := Control.new()
+	page.size = VIEW
+	add_child(page)
+
+	var title := MenuStyle.label("ADAMANTIUM", 40, MenuStyle.ACCENT)
+	title.position = Vector2(0, 60)
+	title.size = Vector2(VIEW.x, 50)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	page.add_child(title)
+	var tagline := MenuStyle.label("shoot  -  roll  -  reflect", 8, MenuStyle.DIM)
+	tagline.position = Vector2(0, 112)
+	tagline.size = Vector2(VIEW.x, 12)
+	tagline.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	page.add_child(tagline)
+
+	var box := VBoxContainer.new()
+	box.position = Vector2(VIEW.x * 0.5 - 75.0, 170)
+	box.add_theme_constant_override("separation", 6)
+	page.add_child(box)
+	_first_main_button = MenuStyle.button("PLAY")
+	_first_main_button.pressed.connect(func() -> void: _show_page(_page_setup))
+	box.add_child(_first_main_button)
+	var controls := MenuStyle.button("CONTROLS")
+	controls.pressed.connect(func() -> void: _show_page(_page_controls))
+	box.add_child(controls)
+	var quit := MenuStyle.button("QUIT")
+	quit.pressed.connect(GameSession.quit_game)
+	box.add_child(quit)
+	return page
+
+
+func _build_level_page() -> Control:
+	var page := Control.new()
+	page.size = VIEW
+	add_child(page)
+
+	var heading := MenuStyle.label("SELECT LEVEL", 16, MenuStyle.ACCENT)
+	heading.position = Vector2(40, 24)
+	page.add_child(heading)
+
+	# Left column: one button per level, then back.
+	var column := VBoxContainer.new()
+	column.position = Vector2(40, 64)
+	column.add_theme_constant_override("separation", 5)
+	page.add_child(column)
+
+	column.add_child(MenuStyle.label("LEVEL  (press to start)", 8, MenuStyle.DIM))
+	var levels: Array[LevelDef] = LevelLibrary.all()
+	for i: int in levels.size():
+		var b: Button = MenuStyle.button(levels[i].display_name, 170.0)
+		b.focus_entered.connect(_preview_level.bind(i))
+		b.pressed.connect(_start_level.bind(i))
+		column.add_child(b)
+		_level_buttons.append(b)
+	_first_level_button = _level_buttons[clampi(GameSession.level_index, 0, _level_buttons.size() - 1)]
+
+	column.add_child(MenuStyle.label("", 4))
+	var back := MenuStyle.button("BACK", 170.0)
+	back.pressed.connect(func() -> void: _show_page(_page_setup))
+	column.add_child(back)
+
+	# Right side: preview of the highlighted level.
+	_preview = LevelPreview.new()
+	_preview.position = Vector2(250, 64)
+	_preview.size = Vector2(352, 198)
+	page.add_child(_preview)
+	_level_name = MenuStyle.label("", 16)
+	_level_name.position = Vector2(250, 268)
+	page.add_child(_level_name)
+	_level_description = MenuStyle.label("", 8, MenuStyle.DIM)
+	_level_description.position = Vector2(250, 292)
+	_level_description.size = Vector2(352, 40)
+	_level_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	page.add_child(_level_description)
+	_preview_level(GameSession.level_index)
+	return page
+
+
+## Smash-style match setup: four player slots, each HUMAN (with an input device), AI, or
+## OFF; plus the kill goal.
+func _build_setup_page() -> Control:
+	var page := Control.new()
+	page.size = VIEW
+	add_child(page)
+
+	var heading := MenuStyle.label("MATCH SETUP", 16, MenuStyle.ACCENT)
+	heading.position = Vector2(40, 24)
+	page.add_child(heading)
+
+	var cards := HBoxContainer.new()
+	cards.position = Vector2(40, 64)
+	cards.add_theme_constant_override("separation", 8)
+	page.add_child(cards)
+	for slot: int in GameSession.MAX_PLAYERS:
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", MenuStyle._box(MenuStyle.PANEL, Palette.slot_color(slot)))
+		cards.add_child(card)
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 5)
+		card.add_child(box)
+		var title := MenuStyle.label("P%d" % (slot + 1), 16, Palette.slot_color(slot))
+		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(title)
+		var kind := MenuStyle.button("", 124.0)
+		kind.pressed.connect(_cycle_kind.bind(slot))
+		box.add_child(kind)
+		_kind_buttons.append(kind)
+		box.add_child(MenuStyle.label("INPUT", 8, MenuStyle.DIM))
+		var device := MenuStyle.button("", 124.0)
+		device.pressed.connect(_cycle_device.bind(slot))
+		box.add_child(device)
+		_device_buttons.append(device)
+
+	var column := VBoxContainer.new()
+	column.position = Vector2(40, 180)
+	column.add_theme_constant_override("separation", 5)
+	page.add_child(column)
+	_goal_button = MenuStyle.button("", 170.0)
+	_goal_button.pressed.connect(_cycle_goal)
+	column.add_child(_goal_button)
+	_setup_continue = MenuStyle.button("CHOOSE LEVEL", 170.0)
+	_setup_continue.pressed.connect(func() -> void: _show_page(_page_levels))
+	column.add_child(_setup_continue)
+	var back := MenuStyle.button("BACK", 170.0)
+	back.pressed.connect(func() -> void: _show_page(_page_main))
+	column.add_child(back)
+
+	_setup_warning = MenuStyle.label("", 8, MenuStyle.ACCENT)
+	_setup_warning.position = Vector2(230, 184)
+	_setup_warning.size = Vector2(370, 60)
+	_setup_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	page.add_child(_setup_warning)
+	var help := MenuStyle.label("Press a slot's type to cycle HUMAN / AI / OFF, and its input to pick a device.\nTwo keyboard players: one on KEYBOARD + MOUSE, one on KEYBOARD (ARROWS).", 8, MenuStyle.DIM)
+	help.position = Vector2(40, 300)
+	help.size = Vector2(560, 30)
+	page.add_child(help)
+	_refresh_setup()
+	return page
+
+
+func _build_controls_page() -> Control:
+	var page := Control.new()
+	page.size = VIEW
+	add_child(page)
+
+	var heading := MenuStyle.label("CONTROLS", 16, MenuStyle.ACCENT)
+	heading.position = Vector2(40, 24)
+	page.add_child(heading)
+	var text := MenuStyle.label(CONTROLS_TEXT, 8)
+	text.position = Vector2(40, 56)
+	text.size = Vector2(560, 250)
+	page.add_child(text)
+	_controls_back = MenuStyle.button("BACK")
+	_controls_back.position = Vector2(40, 322)
+	_controls_back.pressed.connect(func() -> void: _show_page(_page_main))
+	page.add_child(_controls_back)
+	return page
+
+
+# ------------------------------------------------------------------ behaviour
+
+func _show_page(page: Control) -> void:
+	_page_main.visible = page == _page_main
+	_page_setup.visible = page == _page_setup
+	_page_levels.visible = page == _page_levels
+	_page_controls.visible = page == _page_controls
+	if page == _page_main:
+		_first_main_button.grab_focus()
+	elif page == _page_setup:
+		_refresh_setup()
+		_kind_buttons[0].grab_focus()
+	elif page == _page_levels:
+		_first_level_button.grab_focus()
+	else:
+		_controls_back.grab_focus()
+
+
+## Esc / B goes back one page.
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel") and not _page_main.visible:
+		_show_page(_page_setup if _page_levels.visible else _page_main)
+		get_viewport().set_input_as_handled()
+
+
+func _preview_level(index: int) -> void:
+	var level: LevelDef = LevelLibrary.get_level(index)
+	_preview.set_level(level)
+	_backdrop.set_level(level)
+	_level_name.text = level.display_name
+	_level_description.text = level.description
+	_first_level_button = _level_buttons[index]
+
+
+func _start_level(index: int) -> void:
+	GameSession.level_index = index
+	GameSession.start_match()
+
+
+func _cycle_kind(slot: int) -> void:
+	GameSession.slot_kinds[slot] = (GameSession.slot_kinds[slot] + 1) % 3
+	_refresh_setup()
+
+
+func _cycle_device(slot: int) -> void:
+	if GameSession.slot_kinds[slot] != GameSession.SlotKind.HUMAN:
+		return
+	GameSession.slot_devices[slot] = (GameSession.slot_devices[slot] + 1) % InputActions.DEVICE_COUNT
+	_refresh_setup()
+
+
+func _cycle_goal() -> void:
+	var goals: Array = GameSession.KILL_GOALS
+	var at: int = goals.find(GameSession.kills_to_win)
+	GameSession.kills_to_win = goals[(at + 1) % goals.size()]
+	_refresh_setup()
+
+
+func _refresh_setup() -> void:
+	var kind_names := ["HUMAN", "AI", "OFF"]
+	var warnings: PackedStringArray = []
+	var used: Dictionary = {}
+	for slot: int in GameSession.MAX_PLAYERS:
+		var kind: int = GameSession.slot_kinds[slot]
+		_kind_buttons[slot].text = kind_names[kind]
+		var device: int = GameSession.slot_devices[slot]
+		var human: bool = kind == GameSession.SlotKind.HUMAN
+		_device_buttons[slot].disabled = not human
+		if not human:
+			_device_buttons[slot].text = "-"
+			continue
+		var device_text: String = InputActions.device_name(device)
+		if not InputActions.device_connected(device):
+			device_text += " ?"
+			warnings.append("P%d: %s is not connected." % [slot + 1, InputActions.device_name(device)])
+		_device_buttons[slot].text = device_text
+		if used.has(device):
+			warnings.append("P%d and P%d share %s." % [used[device] + 1, slot + 1, InputActions.device_name(device)])
+		else:
+			used[device] = slot
+	var players: int = GameSession.active_slots().size()
+	_setup_continue.disabled = players < 2
+	if players < 2:
+		warnings.append("Turn on at least 2 players.")
+	_setup_warning.text = "\n".join(warnings)
+	var goal: int = GameSession.kills_to_win
+	_goal_button.text = "FIRST TO:  %s" % ("ENDLESS" if goal <= 0 else "%d KILLS" % goal)

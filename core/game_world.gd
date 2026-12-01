@@ -16,6 +16,8 @@ signal beam_swept(from: Vector2, to: Vector2, owner_id: int)
 signal player_punched(player_id: int, pos: Vector2, dir: Vector2, hit_surface: bool, hit_player: bool)
 signal weapon_thrown(pos: Vector2, dir: Vector2, player_id: int)
 signal weapon_exploded(pos: Vector2, owner_id: int)
+## An explosion knocked `player_id`'s gun out of their hand.
+signal player_disarmed(player_id: int, pos: Vector2)
 signal weapon_picked_up(player_id: int, pos: Vector2, weapon_id: int)
 signal weapon_switched(player_id: int)
 signal weapon_reload_started(player_id: int)
@@ -34,6 +36,7 @@ signal player_slid(player_id: int, feet_pos: Vector2, dir: int)
 signal player_wall_jumped(player_id: int, wall_pos: Vector2, away_dir: int)
 ## A wall jump soon after impact that bounced back the full impact speed.
 signal player_wall_bounced(player_id: int, wall_pos: Vector2, away_dir: int, speed: float)
+signal player_air_kicked(player_id: int, kick_pos: Vector2, push_dir: Vector2)
 signal player_jumped(player_id: int, feet_pos: Vector2)
 signal player_landed(player_id: int, feet_pos: Vector2, fall_speed: float)
 ## Player reversed direction on the ground at speed (`dir` = new direction).
@@ -81,6 +84,8 @@ var sampler := InputSampler.new()
 var _carried: Array[PlayerInput] = []
 ## player_id -> BotController for AI-driven players (input source only).
 var _bots: Dictionary = {}
+## player_id -> input device (InputActions) for human players.
+var _devices: Dictionary = {}
 
 
 func _init() -> void:
@@ -157,7 +162,7 @@ func sample_local_inputs() -> Array[PlayerInput]:
 		if _bots.has(p.player_id):
 			inputs.append((_bots[p.player_id] as BotController).think(self, p))
 		else:
-			inputs.append(sampler.sample(p.player_id, p.global_position, self))
+			inputs.append(sampler.sample(device_of(p.player_id), p.global_position, self))
 	return inputs
 
 
@@ -167,6 +172,21 @@ func set_bot(player_id: int, enabled: bool) -> void:
 		_bots[player_id] = BotController.new(rng_seed + player_id)
 	else:
 		_bots.erase(player_id)
+
+
+## Assigns a human player's input device (see InputActions).
+func set_device(player_id: int, device: int) -> void:
+	_devices[player_id] = device
+	var p: Player = get_player(player_id)
+	if p != null:
+		sampler.set_initial_aim(device, Vector2(p.facing, 0))
+
+
+## Default when unassigned: P1 keyboard+mouse, P2 gamepad 1, P3 gamepad 2, ...
+func device_of(player_id: int) -> int:
+	if _devices.has(player_id):
+		return _devices[player_id]
+	return InputActions.KEYBOARD_MOUSE if player_id == 0 else InputActions.FIRST_PAD + player_id - 1
 
 
 func is_bot(player_id: int) -> bool:

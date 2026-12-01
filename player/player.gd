@@ -57,6 +57,13 @@ var last_attacker_id: int = -1
 var roll_buffer_left: int = 0
 var grab_buffer_left: int = 0
 var shoot_buffer_left: int = 0
+## Run build-up: ticks spent running continuously in run_dir (raises top run speed).
+var run_build: int = 0
+var run_dir: int = 0
+## Mid-air mini kicks left this airtime; ticks the kick hitbox stays active; who it hit.
+var air_kicks_left: int = 0
+var kick_active_left: int = 0
+var kick_hit_ids: Array[int] = []
 ## Inventory: parallel arrays, one entry per carried weapon.
 var weapon_ids: Array[int] = []
 ## Rounds left in each weapon's current clip.
@@ -101,6 +108,8 @@ var _squash: Vector2 = Vector2.ONE
 var _gun_kick: float = 0.0
 ## 1 right after a punch, decaying to 0 (drives the fist animation).
 var _punch_anim: float = 0.0
+## Current visual lean (radians).
+var _lean: float = 0.0
 var _shield_visual: Node2D
 var _light: PointLight2D
 
@@ -165,6 +174,7 @@ func simulate(input: PlayerInput, world: GameWorld) -> void:
 	move_and_slide()
 	_ledge_forgive(input)
 	_update_wall_contact(pre_move_velocity)
+	_update_kick(world)
 	var on_floor_now: bool = is_on_floor()
 	if on_floor_now and not was_on_floor:
 		world.player_landed.emit(player_id, feet_position(), fall_speed)
@@ -194,6 +204,48 @@ func _update_wall_contact(pre_move_velocity: Vector2) -> void:
 		wall_coyote_left -= 1
 	if is_on_floor():
 		wall_coyote_left = 0
+
+
+## True if the floor is close enough below that a buffered jump will land as a ground
+## jump; the air kick is skipped then so it doesn't eat that jump.
+func _ground_near() -> bool:
+	var fall: float = maxf(velocity.y, 0.0) * Tick.DT * tuning.jump_buffer_ticks + 2.0
+	return test_move(global_transform, Vector2(0, fall))
+
+
+## Body rotation (smooth; 0 when upright). Mid-roll the body spins with the roll.
+func body_angle() -> float:
+	if action != Action.ROLLING:
+		return 0.0
+	return roll_dir * roll_progress / float(maxi(tuning.roll_ticks, 1)) * TAU
+
+
+## Center of the kick hitbox: at the feet, wherever the body's feet point right now.
+func kick_center() -> Vector2:
+	return global_position + Vector2.DOWN.rotated(body_angle()) * tuning.air_kick_reach
+
+
+## While the kick is active, damage each player it touches once.
+func _update_kick(world: GameWorld) -> void:
+	if kick_active_left <= 0:
+		return
+	kick_active_left -= 1
+	var center: Vector2 = kick_center()
+	for other: Player in world.players:
+		if other == self or not other.alive or other.is_invulnerable() or kick_hit_ids.has(other.player_id):
+			continue
+		var box: Rect2 = other.hurtbox()
+		if center.clamp(box.position, box.end).distance_to(center) > tuning.air_kick_radius:
+			continue
+		kick_hit_ids.append(other.player_id)
+		var dir: Vector2 = (other.global_position - global_position).normalized()
+		if dir.length_squared() < 0.0001:
+			dir = Vector2(facing, 0)
+		var lethal: bool = other.take_hit(tuning.air_kick_damage, dir, player_id, tuning.air_kick_knockback_mult)
+		world.add_hitstop(world.projectiles.kill_hitstop_ticks if lethal else world.projectiles.hit_hitstop_ticks)
+		world.player_hit.emit(other.player_id, other.global_position, dir, tuning.air_kick_damage)
+		if lethal:
+			world.kill_player(other)
 
 
 ## Corner correction: rising into a ceiling corner by a few pixels nudges the player
@@ -275,6 +327,7 @@ func _update_movement(input: PlayerInput, can_control: bool, world: GameWorld) -
 	if on_floor:
 		coyote_left = tuning.coyote_ticks
 		air_rolls_left = tuning.air_rolls
+		air_kicks_left = tuning.air_kicks
 	elif coyote_left > 0:
 		coyote_left -= 1
 	if input.jump_pressed:
@@ -301,6 +354,9 @@ func _update_movement(input: PlayerInput, can_control: bool, world: GameWorld) -
 			jump_hold_left -= 1
 		else:
 			jump_hold_left = 0
+	# Flipping in the air slightly lowers gravity.
+	if action == Action.ROLLING and not on_floor:
+		hold_mult *= tuning.roll_air_gravity_mult
 	_apply_gravity(hold_mult)
 
 	# Wall slide: holding into a wall while falling caps the fall speed.
@@ -308,6 +364,7 @@ func _update_movement(input: PlayerInput, can_control: bool, world: GameWorld) -
 		and input.move.x * wall_dir >= tuning.wall_slide_input_threshold
 	if wall_sliding:
 		velocity.y = minf(velocity.y, tuning.wall_slide_max_speed)
+		air_kicks_left = tuning.air_kicks  # touching a wall refills the air kick
 
 	# Jump (buffer + coyote) and variable height.
 	if can_control and jump_buffer_left > 0 and coyote_left > 0:
@@ -332,11 +389,22 @@ func _update_movement(input: PlayerInput, can_control: bool, world: GameWorld) -
 		jump_buffer_left = 0
 		wall_coyote_left = 0
 		wall_jump_lock_left = tuning.wall_jump_lock_ticks
+		air_kicks_left = tuning.air_kicks  # wall jumps refill the air kick
 		jump_cut_armed = false
 		jump_hold_left = 0
 		stick_aim_left = tuning.jump_stick_aim_ticks
 		wall_sliding = false
 		world.player_wall_jumped.emit(player_id, global_position + Vector2(wall_dir * BODY_SIZE.x * 0.5, 0), -wall_dir)
+	elif can_control and input.jump_pressed and not on_floor and air_kicks_left > 0 and not _ground_near():
+		# Mini air kick: a small upward push and a kick hitbox at the feet.
+		air_kicks_left -= 1
+		velocity += Vector2.UP.rotated(body_angle()) * tuning.air_kick_boost
+		jump_buffer_left = 0
+		jump_cut_armed = false
+		jump_hold_left = 0
+		kick_active_left = tuning.air_kick_active_ticks
+		kick_hit_ids.clear()
+		world.player_air_kicked.emit(player_id, kick_center(), Vector2.UP.rotated(body_angle()))
 	if jump_cut_armed and velocity.y < 0.0 and not input.jump_held:
 		velocity.y *= tuning.jump_cut_mult
 		jump_cut_armed = false
@@ -358,14 +426,38 @@ func _update_slide(input: PlayerInput, can_control: bool, on_floor: bool, world:
 	sliding = wants
 
 
+## 0..1: how built-up the run speed is.
+func run_build_ratio() -> float:
+	return clampf(float(run_build) / float(maxi(tuning.run_build_ticks, 1)), 0.0, 1.0)
+
+
+## Running the same way on the ground builds speed; stopping, reversing or being blocked
+## resets it. In the air it holds.
+func _update_run_build(push: float, on_floor: bool) -> void:
+	var dir: int = 0
+	if absf(push) > 0.01:
+		dir = 1 if push > 0.0 else -1
+	if dir != 0 and dir != run_dir:
+		run_dir = dir
+		run_build = 0
+		return
+	if not on_floor:
+		return
+	if dir == 0 or absf(velocity.x) < 20.0:
+		run_build = 0
+		return
+	run_build = mini(run_build + 1, tuning.run_build_ticks)
+
+
 func _update_horizontal(input: PlayerInput, can_control: bool, on_floor: bool) -> void:
 	var push: float = input.move.x * _action_move_mult() if can_control else 0.0
 	if _left_stick_aims(input) or sliding or wall_jump_lock_left > 0:
 		push = 0.0  # stick is aiming / sliding: input doesn't push
 	var running: bool = false  # actively pushing at or below run speed
+	_update_run_build(push, on_floor)
 	if absf(push) > 0.01:
 		var dir: float = signf(push)
-		var top: float = tuning.max_run_speed * absf(push)
+		var top: float = tuning.max_run_speed * absf(push) * (1.0 + tuning.run_speed_bonus * run_build_ratio())
 		var along: float = velocity.x * dir  # speed in the push direction (negative = opposing)
 		if along < top:
 			var accel: float = tuning.ground_accel if on_floor else tuning.air_accel
@@ -412,8 +504,13 @@ func _update_action(input: PlayerInput, world: GameWorld, can_control: bool) -> 
 			roll_progress_prev = roll_progress
 			roll_progress += _roll_rate(world)
 			if roll_progress >= tuning.roll_ticks:
-				_set_action(Action.ROLL_RECOVERY, 0)
-				roll_recovery_left = float(tuning.roll_recovery_ticks)
+				if tuning.roll_hold_chain and input.roll_held and not is_on_floor():
+					# Holding roll in mid-air: keep flipping into another loop.
+					roll_progress -= tuning.roll_ticks
+					roll_progress_prev -= tuning.roll_ticks
+				else:
+					_set_action(Action.ROLL_RECOVERY, 0)
+					roll_recovery_left = float(tuning.roll_recovery_ticks)
 		Action.ROLL_RECOVERY:
 			roll_recovery_left -= _roll_rate(world)
 			if roll_recovery_left <= 0.0:
@@ -470,14 +567,15 @@ func current_weapon_id() -> int:
 	return -1 if weapon_ids.is_empty() else weapon_ids[weapon_index]
 
 
-## Adds a full weapon to the inventory. Returns false if there is no free slot.
-func give_weapon(weapon_id: int) -> bool:
+## Adds a weapon to the inventory (full clips unless `ammo`/`clips` are given, e.g. for
+## a dropped gun). Returns false if there is no free slot.
+func give_weapon(weapon_id: int, ammo: int = -1, clips: int = -1) -> bool:
 	var def: WeaponDef = Weapons.get_def(weapon_id)
 	if def == null or weapon_ids.size() >= MAX_WEAPONS:
 		return false
 	weapon_ids.append(weapon_id)
-	weapon_ammo.append(def.clip_size)
-	weapon_clips.append(maxi(def.clips - 1, 0))
+	weapon_ammo.append(def.clip_size if ammo < 0 else ammo)
+	weapon_clips.append(maxi(def.clips - 1, 0) if clips < 0 else clips)
 	if weapon_ids.size() == 1:
 		weapon_index = 0
 	return true
@@ -499,7 +597,7 @@ func weapon_is_empty() -> bool:
 	return not weapon_ids.is_empty() and weapon_ammo[weapon_index] <= 0 and weapon_clips[weapon_index] <= 0
 
 
-func _remove_current_weapon() -> void:
+func remove_current_weapon() -> void:
 	weapon_ids.remove_at(weapon_index)
 	weapon_ammo.remove_at(weapon_index)
 	weapon_clips.remove_at(weapon_index)
@@ -526,7 +624,7 @@ func _update_weapon(input: PlayerInput, world: GameWorld, can_act: bool) -> void
 		world.weapon_switched.emit(player_id)
 	if can_act and input.throw_pressed:
 		world.throw_weapon(self)
-		_remove_current_weapon()
+		remove_current_weapon()
 		return
 
 	var def: WeaponDef = current_weapon()
@@ -548,7 +646,14 @@ func _update_weapon(input: PlayerInput, world: GameWorld, can_act: bool) -> void
 		return
 
 	if not can_act:
-		charge = 0
+		# Busy (e.g. roll recovery, grabbing): a charge isn't cancelled. Holding keeps
+		# charging; releasing a FULL charge fires it as soon as the player can act again;
+		# releasing early cancels as usual. (Getting hit still cancels: see take_hit.)
+		if def.charge_ticks > 0:
+			if input.shoot_held:
+				charge = mini(charge + 1, def.charge_ticks)
+			elif charge < def.charge_ticks:
+				charge = 0
 		return
 	if shoot_cooldown_left > 0:
 		return
@@ -662,10 +767,7 @@ func _angle_for_progress(progress: float) -> float:
 ## Direction the shield faces (outward from the body), turning smoothly with the roll.
 ## A beam reflected by the shield leaves along this.
 func shield_normal() -> Vector2:
-	var angle: float = 0.0
-	if action == Action.ROLLING:
-		angle = roll_dir * roll_progress / float(maxi(tuning.roll_ticks, 1)) * TAU
-	return Vector2(-facing, 0).rotated(angle)
+	return Vector2(-facing, 0).rotated(body_angle())
 
 
 ## Shield rect in the player's unrotated local frame (on the back, opposite `facing`).
@@ -728,6 +830,8 @@ func take_hit(damage: int, dir: Vector2, attacker_id: int, knockback_mult: float
 	hitstun_left = tuning.hitstun_ticks
 	charge = 0
 	invuln_left = maxi(invuln_left, tuning.hit_invuln_ticks)
+	kick_active_left = 0
+	run_build = 0
 	roll_buffer_left = 0
 	grab_buffer_left = 0
 	shoot_buffer_left = 0
@@ -774,6 +878,9 @@ func respawn(at: Vector2) -> void:
 	wall_coyote_left = 0
 	wall_jump_lock_left = 0
 	wall_bounce_left = 0
+	air_kicks_left = 0
+	kick_active_left = 0
+	run_build = 0
 	roll_buffer_left = 0
 	grab_buffer_left = 0
 	shoot_buffer_left = 0
@@ -852,8 +959,18 @@ func _process(delta: float) -> void:
 	sprite.position = Vector2(0, (1.0 - _squash.y) * BODY_SIZE.y * 0.5)
 	sprite.flip_h = facing < 0
 	# Spin interpolated between ticks, still in 45-degree steps.
-	sprite.rotation = _angle_for_progress(lerpf(roll_progress_prev, roll_progress, _render_alpha)) \
-		if action == Action.ROLLING else 0.0
+	if action == Action.ROLLING:
+		sprite.rotation = _angle_for_progress(lerpf(roll_progress_prev, roll_progress, _render_alpha))
+		_lean = 0.0
+	else:
+		# Lean into the direction of travel: slight at run speed, more as speed builds.
+		var full_speed: float = tuning.max_run_speed * (1.0 + tuning.run_speed_bonus)
+		var target: float = clampf(velocity.x / maxf(full_speed, 1.0), -1.0, 1.0) \
+			* deg_to_rad(tuning.run_max_lean_degrees)
+		if not was_on_floor:
+			target *= 0.5
+		_lean = lerpf(_lean, target, 1.0 - exp(-12.0 * delta))
+		sprite.rotation = _lean
 	var blink: bool = invuln_left > 0 and Engine.get_process_frames() % 8 < 4
 	sprite.visible = alive and not blink
 	_overlay.visible = alive
@@ -870,6 +987,11 @@ func _process(delta: float) -> void:
 
 
 func _draw_overlay() -> void:
+	if kick_active_left > 0:
+		# Kicking leg, pointing wherever the feet point (rotates with a roll).
+		var foot: Vector2 = kick_center() - global_position
+		_overlay.draw_line(foot * 0.3, foot, color.lerp(Color.WHITE, 0.5), 3.0)
+		_overlay.draw_arc(foot, tuning.air_kick_radius, 0.0, TAU, 16, Color(1, 1, 1, 0.25), 1.0)
 	var def: WeaponDef = current_weapon()
 	if def == null:
 		# Empty hand: a fist that shoots out along the aim when punching.

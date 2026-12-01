@@ -52,6 +52,8 @@ var render_prev: Vector2 = Vector2.ZERO
 var _visual: Node2D
 ## 0..1: how slowed time is. Drives the radius circle.
 var _slowmo_amount: float = 0.0
+## 0..1: how much this projectile itself is causing slow motion (set by SlowMotion).
+var slowmo_cause: float = 0.0
 var _light: PointLight2D
 
 

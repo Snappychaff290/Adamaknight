@@ -11,6 +11,9 @@ var _fills: Array[ColorRect] = []
 var _bar_x: Array[float] = []
 var _banner: Label
 var _weapon_labels: Array[Label] = []
+var _arrows: Control
+## The world's PixelView (to place off-screen arrows); null = world drawn directly.
+var pixel_view: PixelView
 
 
 func setup(game_world: GameWorld) -> void:
@@ -21,37 +24,45 @@ func _ready() -> void:
 	var view: Vector2 = Vector2(
 		ProjectSettings.get_setting("display/window/size/viewport_width"),
 		ProjectSettings.get_setting("display/window/size/viewport_height"))
+	# One column per player across the top of the screen.
+	var count: int = maxi(world.players.size(), 1)
+	var column: float = (view.x - MARGIN * 2.0) / count
+	var bar_w: float = minf(BAR_SIZE.x, column - 12.0)
 	for p: Player in world.players:
-		var right_side: bool = p.player_id % 2 == 1
-		var x: float = view.x - MARGIN - BAR_SIZE.x if right_side else MARGIN
+		var x: float = MARGIN + p.player_id * column
 		var label := Label.new()
 		label.add_theme_font_size_override("font_size", 8)
 		label.add_theme_color_override("font_color", p.color)
 		label.position = Vector2(x, 12)
-		label.size = Vector2(BAR_SIZE.x, 10)
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT if right_side else HORIZONTAL_ALIGNMENT_LEFT
+		label.size = Vector2(column - 4.0, 10)
 		add_child(label)
 		_labels.append(label)
 		var bg := ColorRect.new()
 		bg.color = Color(0, 0, 0, 0.6)
 		bg.position = Vector2(x, 26)
-		bg.size = BAR_SIZE
+		bg.size = Vector2(bar_w, BAR_SIZE.y)
 		add_child(bg)
 		var fill := ColorRect.new()
 		fill.color = p.color
 		fill.position = bg.position
-		fill.size = BAR_SIZE
+		fill.size = bg.size
 		add_child(fill)
 		_fills.append(fill)
-		_bar_x.append(x)
+		_bar_x.append(bar_w)
 		var weapons := Label.new()
 		weapons.add_theme_font_size_override("font_size", 8)
 		weapons.add_theme_color_override("font_color", Color(1, 1, 1, 0.85))
-		weapons.position = Vector2(view.x - MARGIN - 200.0 if right_side else MARGIN, 32)
-		weapons.size = Vector2(200, 10)
-		weapons.horizontal_alignment = label.horizontal_alignment
+		weapons.position = Vector2(x, 32)
+		weapons.size = Vector2(column - 4.0, 10)
 		add_child(weapons)
 		_weapon_labels.append(weapons)
+
+	# Edge arrows pointing at players who are off screen (wide levels).
+	_arrows = Control.new()
+	_arrows.size = view
+	_arrows.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_arrows.draw.connect(_draw_offscreen_arrows)
+	add_child(_arrows)
 
 	_banner = Label.new()
 	_banner.add_theme_font_size_override("font_size", 24)
@@ -64,7 +75,7 @@ func _ready() -> void:
 	var hint := Label.new()
 	hint.add_theme_font_size_override("font_size", 8)
 	hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.45))
-	hint.text = "P1: WASD, mouse, LMB shoot, RMB roll, E grab, F throw gun  |  Pad: R1 shoot, L1 roll, L2 grab, R2 throw gun  |  F1: AI"
+	hint.text = "Esc / Start: pause"
 	hint.position = Vector2(0, view.y - 12)
 	hint.size = Vector2(view.x, 10)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -72,22 +83,20 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
+	_arrows.queue_redraw()
 	_banner.visible = world.match_winner >= 0
 	if _banner.visible:
-		_banner.text = "P%d WINS" % (world.match_winner + 1)
+		_banner.text = "%s WINS" % Palette.player_label(world.match_winner)
 		_banner.add_theme_color_override("font_color", Palette.player_color(world.match_winner))
 	for i: int in _labels.size():
 		var p: Player = world.players[i]
 		var status: String = "" if p.alive else "  (respawning)"
 		var goal: String = "/%d" % world.kills_to_win if world.kills_to_win > 0 else ""
-		var who: String = " (AI)" if world.is_bot(p.player_id) else ""
-		_labels[i].text = "P%d%s  score %d%s%s" % [p.player_id + 1, who, world.scores[i], goal, status]
+		var who: String = " AI" if world.is_bot(p.player_id) else ""
+		_labels[i].text = "%s%s  %d%s%s" % [Palette.player_label(p.player_id), who, world.scores[i], goal, status]
 		_weapon_labels[i].text = _weapons_text(p)
 		var ratio: float = clampf(float(p.health) / float(p.tuning.max_health), 0.0, 1.0)
-		var w: float = roundf(BAR_SIZE.x * ratio)
-		_fills[i].size = Vector2(w, BAR_SIZE.y)
-		if p.player_id % 2 == 1:
-			_fills[i].position.x = _bar_x[i] + BAR_SIZE.x - w
+		_fills[i].size.x = roundf(_bar_x[i] * ratio)
 
 
 ## Inventory line: ">LASER 3/2  PELLET 20/2" (> = equipped, rounds/spare clips).
@@ -105,3 +114,24 @@ func _weapons_text(p: Player) -> String:
 			ammo = "EMPTY"
 		parts.append("%s%s %s" % [">" if current else "", def.display_name, ammo])
 	return "  ".join(parts)
+
+
+## For every living player outside the screen, a triangle at the nearest screen edge
+## pointing toward them, in their color.
+func _draw_offscreen_arrows() -> void:
+	var view: Vector2 = _arrows.size
+	var margin: float = 8.0
+	for p: Player in world.players:
+		if not p.alive or p.sprite == null:
+			continue
+		var at: Vector2 = p.sprite.get_global_transform_with_canvas().origin
+		if pixel_view != null:
+			at = pixel_view.to_layout(at)
+		if Rect2(Vector2.ZERO, view).grow(-2.0).has_point(at):
+			continue
+		var center: Vector2 = view * 0.5
+		var dir: Vector2 = (at - center).normalized()
+		var edge: Vector2 = Vector2(clampf(at.x, margin, view.x - margin), clampf(at.y, margin + 30.0, view.y - margin - 12.0))
+		var side := Vector2(-dir.y, dir.x)
+		var tip: Vector2 = edge + dir * 4.0
+		_arrows.draw_colored_polygon(PackedVector2Array([tip, edge - dir * 4.0 + side * 4.0, edge - dir * 4.0 - side * 4.0]), p.color)

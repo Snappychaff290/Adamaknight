@@ -110,7 +110,9 @@ func _is_grabbing(pl: Player) -> bool:
 ## much as bullets).
 func _target_scale() -> float:
 	var slowest: float = 1.0
+	var span: float = maxf(1.0 - min_scale, 0.001)
 	for p: Projectile in world.projectiles.projectiles:
+		p.slowmo_cause = 0.0
 		if not p.alive or p.state == Projectile.State.HELD:
 			continue
 		for pl: Player in world.players:
@@ -121,5 +123,8 @@ func _target_scale() -> float:
 				continue
 			var t: float = clampf((dist - full_slow_radius) / maxf(near_radius - full_slow_radius, 0.001), 0.0, 1.0)
 			var full: float = lerpf(min_scale, 1.0, pow(t, falloff_power))
-			slowest = minf(slowest, lerpf(1.0, full, p.slowmo_factor))
+			var scale: float = lerpf(1.0, full, p.slowmo_factor)
+			slowest = minf(slowest, scale)
+			# Remember how much THIS projectile is slowing time (only these get the circle).
+			p.slowmo_cause = maxf(p.slowmo_cause, clampf((1.0 - scale) / span, 0.0, 1.0))
 	return slowest

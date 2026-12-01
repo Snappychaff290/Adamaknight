@@ -23,6 +23,7 @@ run() {
 }
 
 run "import + compile" --import
-run "main scene (300 frames)" --quit-after 300
+run "main menu (120 frames)" --quit-after 120
+run "match scene (300 frames)" res://levels/arena.tscn --quit-after 300
 run "tests" res://tests/test_projectiles.tscn
 exit $status

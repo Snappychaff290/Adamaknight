@@ -15,7 +15,7 @@ extends Node2D
 ## Small random shake on top of the kick for the biggest moments.
 @export var shake_block: float = 0.2
 @export var shake_death: float = 0.4
-## Brief zoom-in when a shield reflects a projectile.
+## Brief zoom-in when a shield reflects a projectile. 0 = off.
 @export var zoom_block: float = 0.06
 
 @export_group("Flash")
@@ -52,10 +52,12 @@ func setup(game_world: GameWorld, shake_camera: ShakeCamera) -> void:
 	world.projectile_fired.connect(_on_fired)
 	world.weapon_thrown.connect(_on_weapon_thrown)
 	world.player_punched.connect(_on_player_punched)
+	world.player_air_kicked.connect(_on_air_kicked)
 	world.beam_fired.connect(_on_beam_fired)
 	world.beam_swept.connect(_on_beam_swept)
 	world.weapon_exploded.connect(_on_weapon_exploded)
 	world.weapon_picked_up.connect(_on_weapon_picked_up)
+	world.player_disarmed.connect(_on_player_disarmed)
 	world.weapon_switched.connect(_on_weapon_switched)
 	world.weapon_reload_started.connect(_on_weapon_reload_started)
 	world.weapon_dry_fired.connect(_on_weapon_dry_fired)
@@ -128,6 +130,15 @@ func _on_beam_swept(from: Vector2, to: Vector2, owner_id: int) -> void:
 	Sparks.burst(self, to, (from - to).normalized(), Color.WHITE, 2, 60.0, 90.0, 0.15)
 
 
+func _on_air_kicked(player_id: int, kick_pos: Vector2, push_dir: Vector2) -> void:
+	RingPop.spawn(self, kick_pos, Color(1, 1, 1, 0.8), 2.0, 14.0, 0.12)
+	Sparks.burst(self, kick_pos, -push_dir, Color(0.85, 0.85, 0.9), 6, 60.0, 90.0, 0.2)
+	var p: Player = world.get_player(player_id)
+	if p != null:
+		p.visual_squash(Vector2(0.85, 1.15))
+	sfx.play("jump", 1.35)
+
+
 func _on_player_punched(player_id: int, pos: Vector2, dir: Vector2, hit_surface: bool, hit_player: bool) -> void:
 	var p: Player = world.get_player(player_id)
 	if p != null:
@@ -167,6 +178,12 @@ func _on_weapon_picked_up(player_id: int, pos: Vector2, weapon_id: int) -> void:
 	Sparks.burst(self, pos, Vector2.UP, def.color, 8, 180.0, 70.0, 0.3)
 	_flash_player(player_id, 0.35, 0.0)
 	sfx.play("pickup")
+
+
+func _on_player_disarmed(_player_id: int, pos: Vector2) -> void:
+	RingPop.spawn(self, pos, Color(1, 1, 1, 0.9), 3.0, 16.0, 0.15)
+	Sparks.burst(self, pos, Vector2.UP, Color(0.9, 0.9, 0.95), 6, 90.0, 120.0, 0.25)
+	sfx.play("dry", 0.7)
 
 
 func _on_weapon_switched(_player_id: int) -> void:

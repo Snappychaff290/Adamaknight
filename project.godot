@@ -11,13 +11,14 @@ config_version=5
 [application]
 
 config/name="adamantium"
-run/main_scene="res://levels/arena.tscn"
+run/main_scene="res://ui/main_menu.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://icon.svg"
 
 [autoload]
 
 InputSetup="*res://autoload/input_setup.gd"
+GameSession="*res://autoload/game_session.gd"
 
 [debug]
 
@@ -29,7 +30,8 @@ window/size/viewport_width=640
 window/size/viewport_height=360
 window/size/window_width_override=1280
 window/size/window_height_override=720
-window/stretch/mode="viewport"
+window/size/mode=3
+window/stretch/mode="canvas_items"
 window/stretch/scale_mode="integer"
 
 [layer_names]

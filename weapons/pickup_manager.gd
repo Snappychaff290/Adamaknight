@@ -2,7 +2,9 @@ class_name PickupManager
 extends Node2D
 ## Weapon pickups. Each spawn point holds at most one weapon; walking over it with a free
 ## inventory slot picks it up (full clips), and the point respawns a random weapon later.
-## Simulation state: point_weapon / point_timer (advanced by tick(), seeded RNG).
+## Also handles LOOSE weapons: guns knocked out of a player's hand (disarmed by an
+## explosion). They fly, land, keep their ammo, and can be picked up by anyone after a
+## short delay. Simulation state: point_* and loose (advanced by tick(), seeded RNG).
 
 ## Ticks until an emptied point spawns a new weapon.
 @export var respawn_ticks: int = 420
@@ -11,7 +13,22 @@ extends Node2D
 ## Distance from the player's center at which a pickup is collected.
 @export var pickup_radius: float = 13.0
 
+## Loose weapons: ticks before they can be picked up, and before they vanish.
+@export var loose_pickup_delay_ticks: int = 40
+@export var loose_lifetime_ticks: int = 900
+@export var loose_gravity: float = 700.0
+
+class Loose:
+	var pos: Vector2
+	var vel: Vector2
+	var weapon_id: int = -1
+	var ammo: int = 0
+	var clips: int = 0
+	var age: int = 0
+	var resting: bool = false
+
 var world: GameWorld
+var loose: Array[Loose] = []
 var points: Array[Vector2] = []
 ## Weapon id waiting at each point (-1 = empty).
 var point_weapon: Array[int] = []
@@ -29,6 +46,7 @@ func set_points(spawn_points: Array[Vector2]) -> void:
 
 
 func tick(players: Array[Player]) -> void:
+	_tick_loose(players)
 	for i: int in points.size():
 		if point_weapon[i] < 0:
 			point_timer[i] -= 1
@@ -46,6 +64,53 @@ func tick(players: Array[Player]) -> void:
 				break
 
 
+## Knocks `p`'s current weapon out of their hand: it flies off along `dir` (and up) as a
+## loose pickup that keeps its ammo. Does nothing if they are unarmed.
+func disarm(p: Player, dir: Vector2) -> void:
+	if p.weapon_ids.is_empty():
+		return
+	var l := Loose.new()
+	l.weapon_id = p.weapon_ids[p.weapon_index]
+	l.ammo = p.weapon_ammo[p.weapon_index]
+	l.clips = p.weapon_clips[p.weapon_index]
+	l.pos = p.global_position
+	l.vel = Vector2(dir.x * 140.0, -180.0)
+	p.remove_current_weapon()
+	loose.append(l)
+	world.player_disarmed.emit(p.player_id, l.pos)
+
+
+func _tick_loose(players: Array[Player]) -> void:
+	for i: int in range(loose.size() - 1, -1, -1):
+		var l: Loose = loose[i]
+		l.age += 1
+		if l.age > loose_lifetime_ticks:
+			loose.remove_at(i)
+			continue
+		if not l.resting:
+			l.vel.y += loose_gravity * Tick.DT
+			var to: Vector2 = l.pos + l.vel * Tick.DT
+			var hit: Dictionary = world.projectiles.raycast_world(l.pos, to)
+			if hit.is_empty():
+				l.pos = to
+			else:
+				var normal: Vector2 = hit["normal"]
+				var at: Vector2 = hit["position"]
+				l.pos = at + normal * 3.0
+				if normal.y < -0.5:
+					l.resting = true  # landed on a floor
+				else:
+					l.vel = l.vel.bounce(normal) * 0.4
+		if l.age < loose_pickup_delay_ticks:
+			continue
+		for p: Player in players:
+			if p.alive and p.global_position.distance_to(l.pos) <= pickup_radius \
+					and p.give_weapon(l.weapon_id, l.ammo, l.clips):
+				world.weapon_picked_up.emit(p.player_id, l.pos, l.weapon_id)
+				loose.remove_at(i)
+				break
+
+
 ## Position of the closest waiting pickup, or Vector2.INF if there is none.
 func nearest_available(from: Vector2) -> Vector2:
 	var best := Vector2.INF
@@ -56,6 +121,11 @@ func nearest_available(from: Vector2) -> Vector2:
 			if d < best_d:
 				best_d = d
 				best = points[i]
+	for l: Loose in loose:
+		var d: float = from.distance_to(l.pos)
+		if l.age >= loose_pickup_delay_ticks and d < best_d:
+			best_d = d
+			best = l.pos
 	return best
 
 
@@ -79,3 +149,11 @@ func _draw() -> void:
 		draw_circle(pos, 8.0, Color(def.color, 0.12))
 		draw_arc(pos, 8.0, 0.0, TAU, 20, Color(def.color, 0.45), 1.0)
 		Weapons.draw_gun(self, point_weapon[i], pos - Vector2(def.gun_length * 0.5, 0), Vector2.RIGHT)
+	for l: Loose in loose:
+		var def: WeaponDef = Weapons.get_def(l.weapon_id)
+		# Blink during the last 2 seconds before vanishing.
+		var left: int = loose_lifetime_ticks - l.age
+		if left < 120 and left % 12 < 6:
+			continue
+		var spin: Vector2 = Vector2.RIGHT if l.resting else Vector2.RIGHT.rotated(l.age * 0.5)
+		Weapons.draw_gun(self, l.weapon_id, l.pos - spin * def.gun_length * 0.5, spin)

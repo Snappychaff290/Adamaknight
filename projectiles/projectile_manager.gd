@@ -23,7 +23,7 @@ extends Node2D
 @export_group("Physical shots")
 ## Fraction of the deflector's velocity added to a physical shot when it is reflected by a
 ## shield or punched.
-@export var deflector_inherit_velocity: float = 1.0
+@export var deflector_inherit_velocity: float = 0.35
 ## A punched physical shot flies along the punch at max(its speed x this, punch_min_speed).
 @export var punch_reflect_speed_mult: float = 1.25
 @export var punch_min_speed: float = 320.0
@@ -152,7 +152,8 @@ func store_render_prev() -> void:
 func apply_render_interpolation(alpha: float, slowmo_amount: float) -> void:
 	for p: Projectile in projectiles:
 		p.apply_render_interpolation(alpha)
-		p.set_slowmo_amount(slowmo_amount)
+		# Only projectiles that are causing the slow-down get the circle.
+		p.set_slowmo_amount(minf(slowmo_amount, p.slowmo_cause))
 
 
 func find(projectile_id: int) -> Projectile:
@@ -321,7 +322,7 @@ func _tick_sweeps(players: Array[Player]) -> void:
 
 
 ## A thrown weapon blows up: everyone but the thrower within explosion_radius is hit,
-## rolling or not (only post-hit invulnerability protects).
+## rolling or not (only post-hit invulnerability protects), and disarmed.
 func _explode(p: Projectile, pos: Vector2, players: Array[Player]) -> void:
 	p.alive = false
 	p.position = pos
@@ -335,6 +336,7 @@ func _explode(p: Projectile, pos: Vector2, players: Array[Player]) -> void:
 			continue
 		var dir: Vector2 = offset.normalized() if offset.length() > 0.5 else Vector2.UP
 		var lethal: bool = pl.take_hit(explosion_damage, dir, p.owner_id, explosion_knockback_mult)
+		world.pickups.disarm(pl, dir)  # explosions knock the gun out of your hand
 		world.player_hit.emit(pl.player_id, pl.global_position, dir, explosion_damage)
 		if lethal:
 			world.add_hitstop(kill_hitstop_ticks)

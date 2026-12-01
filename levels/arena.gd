@@ -1,6 +1,7 @@
 extends Node2D
-## Test arena. Everything is built in code: level geometry, GameWorld, players, camera,
-## lighting, FX and HUD.
+## The match scene. Builds the level chosen in GameSession, plus the GameWorld, players,
+## camera, lighting, FX, HUD and pause menu, all in code. Running this scene directly
+## (F6) uses GameSession's defaults.
 
 const ARENA_SIZE: Vector2 = Vector2(640, 360)
 
@@ -10,47 +11,72 @@ const ARENA_SIZE: Vector2 = Vector2(640, 360)
 @export var background_color: Color = Color(0.09, 0.08, 0.13)
 
 var world: GameWorld
+## The world is rendered inside this (fixed art-pixel grid at any zoom).
+var view: PixelView
 
 
 func _ready() -> void:
+	var level_def: LevelDef = GameSession.current_level()
+	view = PixelView.new()
+	view.name = "PixelView"
+	add_child(view)
+	var stage: SubViewport = view.viewport
+
 	var bg := ColorRect.new()
 	bg.color = background_color
-	bg.size = ARENA_SIZE
+	bg.position = -ARENA_SIZE
+	bg.size = level_def.size + ARENA_SIZE * 2.0
 	bg.z_index = -10
-	add_child(bg)
+	stage.add_child(bg)
 
 	var ambient := CanvasModulate.new()
 	ambient.color = ambient_color
-	add_child(ambient)
+	stage.add_child(ambient)
 
 	world = GameWorld.new()
 	world.name = "World"
-	add_child(world)
+	world.kills_to_win = GameSession.kills_to_win
+	world.kill_y = level_def.size.y + 200.0
+	stage.add_child(world)
 
 	var level := LevelGeometry.new()
 	level.name = "Level"
-	level.solids = _solids()
+	level.solids = level_def.solids
 	world.add_child(level)
-	_add_torches()
+	_add_torches(stage, level_def.torches)
 
-	var pickup_points: Array[Vector2] = [Vector2(135, 261), Vector2(505, 261), Vector2(320, 201),
-		Vector2(80, 151), Vector2(560, 151)]
-	world.pickups.set_points(pickup_points)
-	world.spawn_points = [Vector2(100, 320), Vector2(540, 320), Vector2(320, 180), Vector2(85, 140), Vector2(555, 140)]
-	for i: int in 2:
+	world.pickups.set_points(level_def.pickup_points)
+	world.spawn_points = level_def.spawn_points
+	# One player per active setup slot (Smash-style: HUMAN with a device, or AI).
+	var slots: Array[int] = GameSession.active_slots()
+	Palette.set_player_slots(slots)
+	for i: int in slots.size():
+		var slot: int = slots[i]
 		var p := Player.new()
-		p.setup(i, Palette.player_color(i), world.spawn_points[i], player_tuning)
+		p.setup(i, Palette.slot_color(slot), world.spawn_points[i % world.spawn_points.size()], player_tuning)
 		world.add_player(p)
+		if GameSession.slot_kinds[slot] == GameSession.SlotKind.AI:
+			world.set_bot(i, true)
+		else:
+			world.set_device(i, GameSession.slot_devices[slot])
 
 	var camera := ShakeCamera.new()
 	camera.position = ARENA_SIZE * 0.5
-	add_child(camera)
+	camera.bounds = Rect2(Vector2.ZERO, level_def.size)
+	if level_def.size.x > ARENA_SIZE.x or level_def.size.y > ARENA_SIZE.y:
+		camera.follow_world = world  # wide level: follow the players
+		var sum := Vector2.ZERO
+		for p: Player in world.players:
+			sum += p.global_position
+		camera.position = sum / maxf(world.players.size(), 1.0)
+	stage.add_child(camera)
+	view.camera = camera
 	camera.make_current()
 
 	var fx := FxDirector.new()
 	fx.name = "Fx"
 	fx.setup(world, camera)
-	add_child(fx)
+	stage.add_child(fx)
 
 	var slowmo := SlowMotion.new()
 	slowmo.world = world
@@ -58,45 +84,31 @@ func _ready() -> void:
 
 	var hud := Hud.new()
 	hud.setup(world)
+	hud.pixel_view = view
 	add_child(hud)
 
+	add_child(PauseMenu.new())
 
-## Debug keys. F1: toggle an AI opponent on P2.
+
+## Debug keys. F1: toggle AI control of the second player.
 func _unhandled_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
-	if key != null and key.pressed and not key.echo and key.physical_keycode == KEY_F1:
+	if key != null and key.pressed and not key.echo and key.physical_keycode == KEY_F1 and world.players.size() > 1:
 		world.set_bot(1, not world.is_bot(1))
 
 
-static func _solids() -> Array[Rect2]:
-	return [
-		Rect2(0, 340, 640, 20),   # floor
-		Rect2(0, 0, 640, 10),     # ceiling
-		Rect2(0, 0, 10, 360),     # left wall
-		Rect2(630, 0, 10, 360),   # right wall
-		Rect2(300, 300, 40, 40),  # center cover block
-		Rect2(80, 270, 110, 8),
-		Rect2(450, 270, 110, 8),
-		Rect2(250, 210, 140, 8),
-		Rect2(30, 160, 100, 8),
-		Rect2(510, 160, 100, 8),
-		Rect2(160, 110, 60, 8),
-		Rect2(420, 110, 60, 8),
-	]
-
-
-func _add_torches() -> void:
-	for pos: Vector2 in [Vector2(40, 330), Vector2(600, 330), Vector2(320, 200)]:
+func _add_torches(stage: Node, positions: Array[Vector2]) -> void:
+	for pos: Vector2 in positions:
 		var flame := ColorRect.new()
 		flame.color = Color(1.0, 0.65, 0.25)
 		flame.size = Vector2(2, 3)
 		flame.position = pos - Vector2(1, 3)
 		flame.material = FxResources.unshaded_material()
-		add_child(flame)
+		stage.add_child(flame)
 		var light := PointLight2D.new()
 		light.texture = FxResources.light_texture()
 		light.color = Color(1.0, 0.6, 0.3)
 		light.energy = 0.7
 		light.texture_scale = 1.6
 		light.position = pos
-		add_child(light)
+		stage.add_child(light)

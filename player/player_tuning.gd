@@ -10,6 +10,14 @@ extends Resource
 ## boosts) are never cut off; they only bleed off through friction/drag. Running is slow
 ## on purpose: speed and height come from using your tools.
 @export var max_run_speed: float = 150.0
+## Running keeps building speed: holding one direction on the ground raises the top run
+## speed by up to this fraction (0.6 = 60% faster)...
+@export var run_speed_bonus: float = 0.6
+## ...reached after this many ticks of continuous running. Stopping, turning around or
+## being blocked resets it; it holds (doesn't build) in the air.
+@export var run_build_ticks: int = 90
+## Visual: max forward lean (degrees) at full built-up speed.
+@export var run_max_lean_degrees: float = 12.0
 ## How hard the player can push (px/s^2) on the ground: speeds up toward max_run_speed and
 ## also brakes/turns when pushing against the current motion.
 @export var ground_accel: float = 1400.0
@@ -130,6 +138,24 @@ extends Resource
 ## Spawn distance from the player center.
 @export var muzzle_distance: float = 10.0
 
+@export_group("Air kick")
+## Pressing jump in the air does a mini kick: a push along the player's OWN up direction
+## (body rotation included, so kicking with your feet behind you mid-roll launches you
+## forward; upright it's a boost while rising / a brake while falling) and a short kick
+## hitbox at the feet. Not a full double jump.
+## Kicks per airtime (refilled on landing, wall sliding and wall jumping).
+@export var air_kicks: int = 1
+## Velocity added along the body's up direction (px/s).
+@export var air_kick_boost: float = 240.0
+@export var air_kick_damage: int = 12
+## Ticks the kick hitbox stays active.
+@export var air_kick_active_ticks: int = 8
+## Kick hitbox: a circle of this radius at the feet (follows the body's rotation).
+@export var air_kick_radius: float = 13.0
+## Distance from the body center to the center of the kick hitbox.
+@export var air_kick_reach: float = 10.0
+@export var air_kick_knockback_mult: float = 1.0
+
 @export_group("Punch")
 ## With an empty hand, the shoot button punches along the aim.
 @export var punch_damage: int = 15
@@ -167,6 +193,10 @@ extends Resource
 ## 0 = slows like everything else, 1 = always full speed, 0.5 = halfway:
 ## roll speed = lerp(time_scale, 1, this), e.g. time 0.1 -> roll at 0.55.
 @export_range(0.0, 1.0) var roll_slowmo_resistance: float = 0.5
+## Holding roll in mid-air keeps flipping loop after loop (no recovery between loops).
+@export var roll_hold_chain: bool = true
+## Gravity multiplier while rolling/flipping in the air (slightly floaty).
+@export var roll_air_gravity_mult: float = 0.7
 ## Rolls (flips) available in the air before touching ground again.
 @export var air_rolls: int = 1
 

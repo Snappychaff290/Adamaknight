@@ -27,7 +27,11 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
   particles, screen shake and audio never affect gameplay. Hitstop changes gameplay timing, so
   it is simulation state (`GameWorld.hitstop_ticks`), not an FX.
 - **Players never read `Input`.** `InputSampler` (the only gameplay code touching `Input`)
-  builds one `PlayerInput` per player per tick, and the player only sees that. This is what
+  builds one `PlayerInput` per player per tick, and the player only sees that. InputMap
+  actions belong to input **devices** (`InputActions`: keyboard+mouse, keyboard arrows,
+  gamepads 1-4, actions named `d<device>_<action>`). `GameWorld.set_device()` maps each
+  human player to a device; AI players use `set_bot()`. Player colors and P-numbers follow
+  their setup slot (`Palette.set_player_slots`). This is what
   enables local multiplayer, AI, replays and rollback.
 - **No `RigidBody2D`** for players or projectiles. Players are `CharacterBody2D`s with custom
   velocity code. Projectiles are plain `Node2D`s moved by `ProjectileManager`, which sweeps
@@ -48,6 +52,8 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
   - **Pellet gun:** auto-fire, small catchable pellets with slight gravity, low recoil.
     Pellets don't glow (`glow = false`: no light, no halo, lit only by the scene).
   - **Laser gun:** every shot must be charged (hold, release when full). Not catchable.
+    Rolling doesn't cancel a charge; a full charge released during roll recovery fires as
+    soon as the player can act.
   - **Beam gun:** one beam per clip, then a reload. The beam is **hitscan**
     (`ProjectileManager.fire_beam`): it hits everything along its whole path the instant it
     fires and stops at walls. An active roll shield stops it and throws it back out as a
@@ -74,8 +80,16 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
   thrower's own velocity. During a dodge roll the throw speed is halved in the first half
   and doubled in the second half. It arcs and explodes on anything it touches (walls,
   players, a roll shield). It can't be reflected or caught. The explosion hits everyone but
-  the thrower in `explosion_radius`, rolling or not. Thrown guns trigger slow motion at
+  the thrower in `explosion_radius`, rolling or not, and **disarms** them: their gun flies
+  off as a loose pickup that keeps its ammo (`PickupManager.disarm`, `loose`). Thrown guns trigger slow motion at
   `weapon_slowmo_factor` (half) strength.
+- **Air kick:** pressing jump in the air (with no ground/wall jump available) does one mini
+  kick per airtime (`air_kicks`): it adds `air_kick_boost` along the body's own up
+  direction (`Player.body_angle()`, so mid-roll it can push forward or sideways; upright
+  it's a boost while rising / brake while falling) and a circular kick hitbox at the feet
+  (`kick_center()`, `air_kick_radius`) for `air_kick_active_ticks` that damages each player once. It is refilled on landing, wall sliding and wall jumping. It is
+  skipped when the floor is close enough below that the
+  buffered press will become a ground jump.
 - **Punch:** with an empty hand the shoot button punches along the aim
   (`GameWorld.punch`): it damages players in reach (shields don't block fists), pushes the
   puncher off any surface it strikes (`punch_surface_boost`; punch the ground to pop up), or
@@ -94,7 +108,9 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
   piece blocks: a projectile touching it is reflected toward whoever fired it and the roller
   becomes its owner. A projectile touching the body still hits. There are no i-frames, so
   the roll has to be timed so the shield turns into the shot. The sprite and the collision
-  share `roll_angle()`, so what's drawn is exactly what blocks.
+  share `roll_angle()`, so what's drawn is exactly what blocks. Holding roll in mid-air keeps
+  flipping loop after loop (`roll_hold_chain`), and gravity is reduced while flipping in the
+  air (`roll_air_gravity_mult`).
 - **Grab**: an instantaneous single-tick catch check (`grab_active_ticks` = 1) with no whiff
   lockout. A projectile in range becomes HELD at the hand. Releasing grab or pressing shoot
   throws it with new ownership, with no cooldown: you can roll or shoot the same tick.
@@ -122,6 +138,9 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
   still (`Player.sliding`). Input stops pushing and friction drops to `slide_friction`, so
   if you're moving it's a slide that keeps almost all momentum. It ends when down is
   released or you leave the ground. Rolling during a slide rolls along it and adds `roll_ground_boost`.
+- **Run build-up:** running one way on the ground raises the top run speed by up to
+  `run_speed_bonus` over `run_build_ticks` (reset by stopping, reversing or being blocked;
+  held in the air). The sprite leans into the direction of travel (`run_max_lean_degrees`).
 - **Momentum physics:** horizontal velocity only changes through forces. Player input
   pushes up to `max_run_speed` (or brakes against the motion) but never clamps faster
   motion down. Ground friction (`ground_friction`, constant) bleeds off the rest. There is
@@ -165,21 +184,49 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
 ## Folder layout
 ```
 res://
-  autoload/      singletons (InputSetup: registers InputMap actions in code)
+  autoload/      singletons: InputSetup (registers InputMap actions in code), GameSession
+                 (menu choices + switching between menu and match scenes)
   core/          GameWorld (simulation), PlayerInput, InputSampler, InputActions, Tick, Layers, Collide, Palette
   player/        Player, PlayerTuning (+ default_player_tuning.tres)
   projectiles/   Projectile, ProjectileManager
-  levels/        arena.tscn/arena.gd (main scene), LevelGeometry
+  levels/        arena.tscn/arena.gd (the match scene), LevelDef, LevelLibrary (all levels,
+                 defined in code), LevelGeometry
   fx/            FxDirector, ShakeCamera, SlowMotion, Sparks, RingPop, Debris, Sfx, FxResources,
                  hit_flash.gdshader
   ai/            BotController (debug AI: produces PlayerInput, toggled with F1 in the arena)
   weapons/       WeaponDef (+ pellet/laser/beam .tres), Weapons (registry), PickupManager
-  ui/            Hud
+  ui/            main_menu.tscn/main_menu.gd (main scene: title, level select, controls),
+                 PauseMenu, LevelPreview, MenuStyle, Hud
   assets/        sprites/, audio/
   tests/         headless gameplay tests
   tools/         check.sh (headless verification)
 ```
 Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core/layers.gd`).
+
+## Menus and levels
+- The main scene is `ui/main_menu.tscn`: title page -> **match setup** (Smash-style: 4 slots,
+  each HUMAN with an input device, AI, or OFF; kills to win) -> level select; plus a
+  controls page. It stores choices in the `GameSession`
+  autoload and calls `GameSession.start_match()`, which loads `levels/arena.tscn`.
+- `arena.gd` builds whatever `GameSession.current_level()` returns. Levels are `LevelDef`s
+  created in `LevelLibrary` (one 640x360 screen each: solids, spawn points, pickup points,
+  torches). To add a level, write a `_make_*()` function there and add it to `all()`; the
+  level select picks it up automatically.
+- Levels can be bigger than one screen (`LevelDef.size`, e.g. SPEEDWAY is 2560x360). Then
+  `ShakeCamera` follows the players (`follow_world`, `bounds`) and zooms out down to
+  `min_zoom` to keep both in view; players still off-screen get edge arrows on the HUD.
+- The game starts fullscreen (`display/window/size/mode=3`); F11 / Alt+Enter toggles it
+  (`GameSession`). Layout is 640x360 (all positions, the HUD, menus) scaled by whole numbers
+  (3x on 1080p, 4x on 1440p; leftover space is black bars). Stretch mode is
+  **`canvas_items`** (UI is drawn at full resolution). The game world is rendered inside a
+  `PixelView` (SubViewportContainer): one viewport pixel = one art pixel, always. Camera zoom
+  is never applied to Camera2D; `PixelView` resizes the viewport to `640x360 / view_zoom()`
+  and scales it to fill the layout, so sprites, lines and particles all stay on the same
+  chunky pixel grid at every zoom, drawn as crisp as the screen allows. In a match, world
+  nodes go under `view.viewport`; HUD and menus stay outside it.
+- `PauseMenu` (Esc / Start) pauses the tree and offers Resume / Restart / Main Menu.
+- Menus are built in code with `MenuStyle` widgets and use Godot's built-in `ui_*` actions
+  for keyboard/gamepad navigation (this is UI input, not gameplay input).
 
 ## Verifying changes
 The engine is the Windows Steam build, called from WSL:
@@ -193,7 +240,8 @@ tools/check.sh
 ```
 It runs the following, and fails on any `ERROR`, `WARNING`, `FAIL` or non-zero exit:
 1. `"$GODOT" --headless --path "$PROJ" --import` imports assets and compiles every script.
-2. `"$GODOT" --headless --path "$PROJ" --quit-after 300` runs the main scene for 300 frames.
+2. `"$GODOT" --headless --path "$PROJ" --quit-after 120` runs the main menu, and
+   `... res://levels/arena.tscn --quit-after 300` runs a match for 300 frames.
 3. `"$GODOT" --headless --path "$PROJ" res://tests/test_projectiles.tscn` runs the gameplay
    tests (roll-shield reflect, roll with shield turned away still hit, unshielded hit + hitstop,
    grab/throw, grab whiff, laser not catchable, thrown gun explodes through a roll, clips
