@@ -1,0 +1,8 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# Export presets can contain signing credentials; keep them local.
+export_presets.cfg
+
+# NOTE: *.import and *.uid files are NOT ignored; they must be committed.

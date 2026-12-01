@@ -1,0 +1,750 @@
+class_name Player
+extends CharacterBody2D
+## Code-built player. Simulation state only advances in simulate(), which GameWorld calls
+## once per fixed tick with a PlayerInput. Never reads the Input singleton.
+## Everything under "Simulation state" is what a rollback snapshot would need to save.
+
+enum Action { NONE, ROLLING, ROLL_RECOVERY, GRAB_ACTIVE, GRAB_WHIFF, HOLDING }
+
+const BODY_SIZE: Vector2 = Vector2(10, 16)
+const COLLISION_SIZE: Vector2 = Vector2(8, 16)
+const SHIELD_SIZE: Vector2 = Vector2(3, 14)
+## Distance from the player center to the shield center (on the back side).
+const SHIELD_OFFSET: float = 6.5
+## Ground speed above which reversing direction counts as a skid turn.
+const TURN_SKID_SPEED: float = 70.0
+## Squash pose held while sliding (visual only).
+const SLIDE_POSE: Vector2 = Vector2(1.25, 0.65)
+const HIT_FLASH_SHADER: Shader = preload("res://fx/hit_flash.gdshader")
+
+@export var tuning: PlayerTuning
+
+var player_id: int = 0
+var color: Color = Color.WHITE
+var spawn_position: Vector2 = Vector2.ZERO
+
+# --- Simulation state ---
+var health: int = 0
+var alive: bool = true
+var facing: int = 1
+var aim: Vector2 = Vector2.RIGHT
+var action: Action = Action.NONE
+## Remaining ticks of the current action phase (elapsed ticks while HOLDING).
+var action_ticks: int = 0
+var roll_dir: int = 1
+## Roll progress in "roll ticks" (float: it can run faster than sim ticks in slow-mo).
+var roll_progress: float = 0.0
+## roll_progress at the start of the current sim tick (for the swept shield test).
+var roll_progress_prev: float = 0.0
+var roll_recovery_left: float = 0.0
+var roll_cooldown_left: int = 0
+var air_rolls_left: int = 0
+var held_projectile_id: int = -1
+var coyote_left: int = 0
+var jump_buffer_left: int = 0
+var jump_cut_armed: bool = false
+var jump_hold_left: int = 0
+## Ticks left in which the gamepad left stick aims instead of moving (after a jump).
+var stick_aim_left: int = 0
+var shoot_cooldown_left: int = 0
+var hitstun_left: int = 0
+var invuln_left: int = 0
+var respawn_left: int = 0
+var last_attacker_id: int = -1
+## Input buffers (ticks left) so early presses come out as soon as possible.
+var roll_buffer_left: int = 0
+var grab_buffer_left: int = 0
+var shoot_buffer_left: int = 0
+var was_on_floor: bool = false
+## Crouching / sliding on the ground (low friction, no running input). Any speed.
+var sliding: bool = false
+## Direction toward the wall last touched in the air (-1 left, 1 right, 0 none).
+var wall_dir: int = 0
+## Touching a wall in the air right now (from the last move).
+var on_wall_air: bool = false
+## Ticks a wall jump is still allowed after leaving the wall.
+var wall_coyote_left: int = 0
+## Ticks in which input can't push after a wall jump.
+var wall_jump_lock_left: int = 0
+## Currently sliding down a wall (visual/FX + fall-speed cap).
+var wall_sliding: bool = false
+## Speed the player hit the wall with, and ticks left to cash it in with a wall jump.
+var wall_impact_speed: float = 0.0
+var wall_bounce_left: int = 0
+## True while braking against ground motion (so the turn event fires once per turn).
+var skidding: bool = false
+
+# --- Visual only ---
+var sprite: Sprite2D
+var _overlay: Node2D
+## Parent of all visuals; offset each frame to interpolate between sim ticks.
+var _visual: Node2D
+## Position at the previous sim tick (render interpolation only).
+var render_prev: Vector2 = Vector2.ZERO
+var _render_alpha: float = 1.0
+## Squash & stretch scale, springing back to (1, 1).
+var _squash: Vector2 = Vector2.ONE
+## Pixels the gun is currently kicked back along the aim.
+var _gun_kick: float = 0.0
+var _shield_visual: Node2D
+var _light: PointLight2D
+
+
+func setup(id: int, body_color: Color, spawn: Vector2, player_tuning: PlayerTuning) -> void:
+	player_id = id
+	color = body_color
+	spawn_position = spawn
+	position = spawn
+	render_prev = spawn
+	tuning = player_tuning if player_tuning != null else PlayerTuning.new()
+	health = tuning.max_health
+	facing = 1 if id % 2 == 0 else -1
+	aim = Vector2(facing, 0)
+	name = "Player%d" % (id + 1)
+
+
+func _ready() -> void:
+	if tuning == null:
+		tuning = PlayerTuning.new()
+		health = tuning.max_health
+	collision_layer = Layers.PLAYERS
+	collision_mask = Layers.WORLD
+	var shape := RectangleShape2D.new()
+	shape.size = COLLISION_SIZE
+	var col := CollisionShape2D.new()
+	col.shape = shape
+	add_child(col)
+	_build_visuals()
+
+
+# ---------------------------------------------------------------- simulation
+
+## Called by GameWorld at the start of every step (including hitstop ticks).
+func begin_tick() -> void:
+	render_prev = global_position
+	roll_progress_prev = roll_progress
+
+
+func simulate(input: PlayerInput, world: GameWorld) -> void:
+	if not alive:
+		respawn_left -= 1
+		if respawn_left <= 0:
+			world.respawn_player(self)
+		return
+	_tick_timers()
+	if stick_aim_left > 0:
+		stick_aim_left -= 1
+	var raw_aim: Vector2 = input.aim
+	if _left_stick_aims(input) and input.pad_move.length() >= tuning.jump_stick_aim_threshold:
+		raw_aim = input.pad_move
+	if raw_aim.length_squared() > 0.0001:
+		aim = _assisted_aim(raw_aim.normalized(), world, input.aim_is_stick or _left_stick_aims(input))
+	if absf(aim.x) > 0.01:
+		facing = 1 if aim.x > 0.0 else -1
+	var can_control: bool = hitstun_left == 0
+	_update_movement(input, can_control, world)
+	_update_action(input, world, can_control)
+	_corner_correct()
+	var fall_speed: float = velocity.y
+	var pre_move_velocity: Vector2 = velocity
+	move_and_slide()
+	_ledge_forgive(input)
+	_update_wall_contact(pre_move_velocity)
+	var on_floor_now: bool = is_on_floor()
+	if on_floor_now and not was_on_floor:
+		world.player_landed.emit(player_id, feet_position(), fall_speed)
+	was_on_floor = on_floor_now
+
+
+func feet_position() -> Vector2:
+	return global_position + Vector2(0, BODY_SIZE.y * 0.5)
+
+
+## Remember wall contact in the air (for wall slide and wall-jump coyote time).
+func _update_wall_contact(pre_move_velocity: Vector2) -> void:
+	var was_on_wall: bool = on_wall_air
+	on_wall_air = is_on_wall() and not is_on_floor()
+	if wall_bounce_left > 0:
+		wall_bounce_left -= 1
+	if on_wall_air:
+		var nx: float = get_wall_normal().x
+		if absf(nx) > 0.5:
+			wall_dir = -1 if nx > 0.0 else 1
+			wall_coyote_left = tuning.wall_coyote_ticks
+			# Fresh impact while moving into the wall: open the perfect-bounce window.
+			if not was_on_wall and pre_move_velocity.x * wall_dir > 0.0:
+				wall_impact_speed = pre_move_velocity.length()
+				wall_bounce_left = tuning.wall_bounce_window_ticks
+	elif wall_coyote_left > 0:
+		wall_coyote_left -= 1
+	if is_on_floor():
+		wall_coyote_left = 0
+
+
+## Corner correction: rising into a ceiling corner by a few pixels nudges the player
+## sideways around it instead of killing the jump.
+func _corner_correct() -> void:
+	if velocity.y >= 0.0 or tuning.corner_correction_px <= 0:
+		return
+	var up := Vector2(0, velocity.y * Tick.DT)
+	if not test_move(global_transform, up):
+		return
+	for dx: int in range(1, tuning.corner_correction_px + 1):
+		for side: int in [-1, 1]:
+			var shift := Vector2(dx * side, 0)
+			if not test_move(global_transform, shift) and not test_move(global_transform.translated(shift), up):
+				position.x += shift.x
+				return
+
+
+## Ledge forgiveness: falling just short of a ledge while pushing toward it lifts the
+## player onto it.
+func _ledge_forgive(input: PlayerInput) -> void:
+	if tuning.ledge_forgiveness_px <= 0 or is_on_floor() or not is_on_wall():
+		return
+	if velocity.y < -60.0 or hitstun_left > 0:
+		return
+	var dir: float = -signf(get_wall_normal().x)
+	if is_zero_approx(dir) or absf(input.move.x) < 0.3 or signf(input.move.x) != dir:
+		return
+	var forward := Vector2(dir * 2.0, 0)
+	for k: int in range(1, tuning.ledge_forgiveness_px + 1):
+		var lift := Vector2(0, -k)
+		if test_move(global_transform, lift):
+			return  # Ceiling in the way.
+		if not test_move(global_transform.translated(lift), forward):
+			position += lift + forward
+			velocity.y = minf(velocity.y, 0.0)
+			return
+
+
+## True while the post-jump window turns the gamepad left stick into an aim stick.
+func _left_stick_aims(input: PlayerInput) -> bool:
+	return stick_aim_left > 0 and input.pad_move != Vector2.ZERO
+
+
+## Slight aim assist: if `raw` points within aim_assist_angle_degrees of an opponent,
+## bend it partway toward them.
+func _assisted_aim(raw: Vector2, world: GameWorld, gamepad: bool) -> Vector2:
+	var strength: float = tuning.aim_assist_gamepad_strength if gamepad else tuning.aim_assist_strength
+	if strength <= 0.0:
+		return raw
+	var best_angle: float = deg_to_rad(tuning.aim_assist_gamepad_angle_degrees if gamepad else tuning.aim_assist_angle_degrees)
+	var target: Vector2 = Vector2.ZERO
+	for other: Player in world.players:
+		if other == self or not other.alive:
+			continue
+		var to_other: Vector2 = other.global_position - global_position
+		var dist: float = to_other.length()
+		if dist < 1.0 or dist > tuning.aim_assist_range:
+			continue
+		var angle: float = absf(raw.angle_to(to_other))
+		if angle < best_angle:
+			best_angle = angle
+			target = to_other / dist
+	if target == Vector2.ZERO:
+		return raw
+	return raw.slerp(target, strength).normalized()
+
+
+func _tick_timers() -> void:
+	wall_jump_lock_left = maxi(wall_jump_lock_left - 1, 0)
+	shoot_cooldown_left = maxi(shoot_cooldown_left - 1, 0)
+	roll_cooldown_left = maxi(roll_cooldown_left - 1, 0)
+	hitstun_left = maxi(hitstun_left - 1, 0)
+	invuln_left = maxi(invuln_left - 1, 0)
+
+
+func _update_movement(input: PlayerInput, can_control: bool, world: GameWorld) -> void:
+	var on_floor: bool = is_on_floor()
+	if on_floor:
+		coyote_left = tuning.coyote_ticks
+		air_rolls_left = tuning.air_rolls
+	elif coyote_left > 0:
+		coyote_left -= 1
+	if input.jump_pressed:
+		jump_buffer_left = tuning.jump_buffer_ticks
+	elif jump_buffer_left > 0:
+		jump_buffer_left -= 1
+
+	# Turning around at speed on the ground (event for skid dust).
+	var push_x: float = input.move.x if can_control else 0.0
+	var opposing: bool = on_floor and absf(push_x) > 0.3 and push_x * velocity.x < 0.0 \
+		and absf(velocity.x) > TURN_SKID_SPEED
+	if opposing and not skidding:
+		world.player_turned.emit(player_id, feet_position(), 1 if push_x > 0.0 else -1)
+	skidding = opposing
+
+	_update_slide(input, can_control, on_floor, world)
+	_update_horizontal(input, can_control, on_floor)
+
+	# Holding jump early in the rise lowers gravity, so held jumps go higher.
+	var hold_mult: float = 1.0
+	if jump_hold_left > 0:
+		if input.jump_held and velocity.y < 0.0:
+			hold_mult = tuning.jump_hold_gravity_mult
+			jump_hold_left -= 1
+		else:
+			jump_hold_left = 0
+	_apply_gravity(hold_mult)
+
+	# Wall slide: holding into a wall while falling caps the fall speed.
+	wall_sliding = can_control and not on_floor and on_wall_air and velocity.y > 0.0 \
+		and input.move.x * wall_dir >= tuning.wall_slide_input_threshold
+	if wall_sliding:
+		velocity.y = minf(velocity.y, tuning.wall_slide_max_speed)
+
+	# Jump (buffer + coyote) and variable height.
+	if can_control and jump_buffer_left > 0 and coyote_left > 0:
+		velocity.y = -tuning.jump_velocity
+		jump_buffer_left = 0
+		coyote_left = 0
+		jump_cut_armed = true
+		jump_hold_left = tuning.jump_hold_ticks
+		stick_aim_left = tuning.jump_stick_aim_ticks
+		world.player_jumped.emit(player_id, feet_position())
+	elif can_control and jump_buffer_left > 0 and not on_floor and wall_coyote_left > 0 and wall_dir != 0:
+		# Wall jump: 45 degrees up and away from the wall. Soon after impact it's a
+		# perfect bounce that gives back all the speed the player hit the wall with.
+		var speed: float = tuning.wall_jump_speed
+		var perfect: bool = wall_bounce_left > 0 and wall_impact_speed > speed
+		if perfect:
+			speed = wall_impact_speed
+		velocity = Vector2(-wall_dir, -1.0).normalized() * speed
+		wall_bounce_left = 0
+		if perfect:
+			world.player_wall_bounced.emit(player_id, global_position + Vector2(wall_dir * BODY_SIZE.x * 0.5, 0), -wall_dir, speed)
+		jump_buffer_left = 0
+		wall_coyote_left = 0
+		wall_jump_lock_left = tuning.wall_jump_lock_ticks
+		jump_cut_armed = false
+		jump_hold_left = 0
+		stick_aim_left = tuning.jump_stick_aim_ticks
+		wall_sliding = false
+		world.player_wall_jumped.emit(player_id, global_position + Vector2(wall_dir * BODY_SIZE.x * 0.5, 0), -wall_dir)
+	if jump_cut_armed and velocity.y < 0.0 and not input.jump_held:
+		velocity.y *= tuning.jump_cut_mult
+		jump_cut_armed = false
+	if velocity.y >= 0.0:
+		jump_cut_armed = false
+
+
+## Momentum-based horizontal motion. The player's push is a force that can only add speed
+## up to max_run_speed (or brake against the motion); it never clamps faster motion down.
+## Everything else is friction on the ground or drag in the air.
+## Crouch/slide: holding down on the ground crouches, at any speed (standing still too).
+## While crouched, input doesn't push and friction is slide_friction, so if you were
+## moving it's a slide that keeps almost all momentum.
+func _update_slide(input: PlayerInput, can_control: bool, on_floor: bool, world: GameWorld) -> void:
+	var wants: bool = can_control and on_floor and input.move.y >= tuning.slide_input_threshold \
+		and not _left_stick_aims(input)
+	if wants and not sliding and absf(velocity.x) >= tuning.slide_min_speed:
+		world.player_slid.emit(player_id, feet_position(), 1 if velocity.x > 0.0 else -1)
+	sliding = wants
+
+
+func _update_horizontal(input: PlayerInput, can_control: bool, on_floor: bool) -> void:
+	var push: float = input.move.x * _action_move_mult() if can_control else 0.0
+	if _left_stick_aims(input) or sliding or wall_jump_lock_left > 0:
+		push = 0.0  # stick is aiming / sliding: input doesn't push
+	var running: bool = false  # actively pushing at or below run speed
+	if absf(push) > 0.01:
+		var dir: float = signf(push)
+		var top: float = tuning.max_run_speed * absf(push)
+		var along: float = velocity.x * dir  # speed in the push direction (negative = opposing)
+		if along < top:
+			var accel: float = tuning.ground_accel if on_floor else tuning.air_accel
+			velocity.x = minf(along + accel * Tick.DT, top) * dir
+			running = true
+
+	if running:
+		return
+	if on_floor:
+		var friction: float = tuning.ground_friction
+		if action == Action.ROLLING:
+			friction = tuning.roll_ground_decel  # a rolling body slides more
+		if sliding:
+			friction = minf(friction, tuning.slide_friction)
+		velocity.x = move_toward(velocity.x, 0.0, friction * Tick.DT)
+	# No air drag: in the air, horizontal momentum is kept until something pushes on it.
+
+
+func _apply_gravity(mult: float) -> void:
+	var g: float = tuning.gravity * mult * (tuning.fall_gravity_mult if velocity.y > 0.0 else 1.0)
+	if absf(velocity.y) < tuning.jump_apex_threshold:
+		g *= tuning.jump_apex_gravity_mult  # snappier turnaround at the top of a jump
+	velocity.y = minf(velocity.y + g * Tick.DT, tuning.max_fall_speed)
+
+
+func _action_move_mult() -> float:
+	match action:
+		Action.ROLL_RECOVERY:
+			return tuning.roll_recovery_move_mult
+		Action.GRAB_WHIFF:
+			return tuning.grab_whiff_move_mult
+		Action.HOLDING:
+			return tuning.holding_move_mult
+	return 1.0
+
+
+func _update_action(input: PlayerInput, world: GameWorld, can_control: bool) -> void:
+	var threw_with_shoot: bool = false
+	roll_buffer_left = _buffer(input.roll_pressed, roll_buffer_left)
+	grab_buffer_left = _buffer(input.grab_pressed, grab_buffer_left)
+	shoot_buffer_left = _buffer(input.shoot_pressed, shoot_buffer_left)
+	match action:
+		Action.ROLLING:
+			roll_progress_prev = roll_progress
+			roll_progress += _roll_rate(world)
+			if roll_progress >= tuning.roll_ticks:
+				_set_action(Action.ROLL_RECOVERY, 0)
+				roll_recovery_left = float(tuning.roll_recovery_ticks)
+		Action.ROLL_RECOVERY:
+			roll_recovery_left -= _roll_rate(world)
+			if roll_recovery_left <= 0.0:
+				_set_action(Action.NONE, 0)
+		Action.GRAB_WHIFF:
+			action_ticks -= 1
+			if action_ticks <= 0:
+				_set_action(Action.NONE, 0)
+		Action.GRAB_ACTIVE:
+			action_ticks -= 1
+			if action_ticks <= 0:
+				if tuning.grab_whiff_recovery_ticks > 0:
+					_set_action(Action.GRAB_WHIFF, tuning.grab_whiff_recovery_ticks)
+				else:
+					_set_action(Action.NONE, 0)
+		Action.HOLDING:
+			action_ticks += 1
+			var released: bool = action_ticks >= tuning.grab_min_hold_ticks and not input.grab_held
+			if input.shoot_pressed or released or action_ticks >= tuning.grab_max_hold_ticks:
+				world.projectiles.throw_held(self)
+				held_projectile_id = -1
+				_set_action(Action.NONE, 0)
+				# No lockout: roll/shoot work this same tick (except the press that threw).
+				threw_with_shoot = input.shoot_pressed
+				if threw_with_shoot:
+					shoot_buffer_left = 0
+				grab_buffer_left = 0  # the release isn't a new grab
+			else:
+				return
+
+	if not can_control:
+		return
+	if action == Action.NONE:
+		if roll_buffer_left > 0 and _can_roll():
+			roll_buffer_left = 0
+			_start_roll(input, world)
+		elif grab_buffer_left > 0:
+			grab_buffer_left = 0
+			_set_action(Action.GRAB_ACTIVE, tuning.grab_active_ticks)
+	# Shooting works when idle and during a dodge roll (not while grabbing/recovering).
+	var can_shoot: bool = action == Action.NONE or action == Action.ROLLING
+	if can_shoot and not threw_with_shoot and shoot_cooldown_left == 0 and (shoot_buffer_left > 0 or (tuning.shoot_auto_fire and input.shoot_held)):
+		shoot_buffer_left = 0
+		var shot_dir: Vector2 = world.spawn_shot(self)
+		# Recoil: an impulse opposite to the shot (shoot down to fly up).
+		var recoil: Vector2 = -shot_dir * tuning.shot_recoil
+		recoil.x *= _lateral_recoil_mult()
+		velocity += recoil
+		jump_cut_armed = false
+		shoot_cooldown_left = tuning.shoot_cooldown_ticks
+
+
+## Sideways recoil shrinks the faster the player already moves sideways; vertical doesn't.
+func _lateral_recoil_mult() -> float:
+	if tuning.recoil_lateral_halving_speed <= 0.0:
+		return 1.0
+	return 1.0 / (1.0 + absf(velocity.x) / tuning.recoil_lateral_halving_speed)
+
+
+## A press refills the buffer; otherwise it counts down.
+func _buffer(pressed: bool, left: int) -> int:
+	return tuning.action_buffer_ticks if pressed else maxi(left - 1, 0)
+
+
+func _can_roll() -> bool:
+	return roll_cooldown_left == 0 and (is_on_floor() or coyote_left > 0 or air_rolls_left > 0)
+
+
+func _start_roll(input: PlayerInput, world: GameWorld) -> void:
+	if sliding and absf(velocity.x) > 1.0:
+		roll_dir = 1 if velocity.x > 0.0 else -1  # roll along the slide for extra speed
+	elif absf(input.move.x) >= 0.3:
+		roll_dir = 1 if input.move.x > 0.0 else -1
+	else:
+		roll_dir = facing
+	var grounded: bool = is_on_floor() or coyote_left > 0
+	if grounded:
+		if signf(velocity.x) == roll_dir:
+			velocity.x += roll_dir * tuning.roll_ground_boost
+		else:
+			velocity.x = roll_dir * tuning.roll_ground_boost
+	else:
+		air_rolls_left -= 1
+	jump_cut_armed = false
+	jump_hold_left = 0
+	roll_cooldown_left = tuning.roll_cooldown_ticks
+	roll_progress = 0.0
+	roll_progress_prev = 0.0
+	_set_action(Action.ROLLING, 0)
+	world.player_rolled.emit(player_id, global_position, roll_dir)
+
+
+func _set_action(new_action: Action, ticks: int) -> void:
+	action = new_action
+	action_ticks = ticks
+
+
+# ------------------------------------------------- queries / events (from sim)
+
+## Roll ticks advanced per sim tick. In slow motion the roll only partly slows:
+## its real-time speed is lerp(time_scale, 1, roll_slowmo_resistance).
+func _roll_rate(world: GameWorld) -> float:
+	var s: float = clampf(world.time_scale, 0.01, 1.0)
+	return lerpf(s, 1.0, tuning.roll_slowmo_resistance) / s
+
+
+func is_invulnerable() -> bool:
+	return invuln_left > 0
+
+
+## The back shield only protects DURING a dodge roll (inside the roll_shield window).
+func is_shield_active() -> bool:
+	if not alive or action != Action.ROLLING:
+		return false
+	return roll_progress >= tuning.roll_shield_from and roll_progress_prev < tuning.roll_shield_to
+
+
+## Body rotation during a roll, in 45-degree steps. Used by BOTH the sprite and the
+## shield collision, so what you see is exactly what blocks.
+func roll_angle() -> float:
+	return _angle_for_progress(roll_progress) if action == Action.ROLLING else 0.0
+
+
+func _angle_step(progress: float) -> int:
+	return roundi(progress / float(maxi(tuning.roll_ticks, 1)) * 8.0)
+
+
+func _angle_for_progress(progress: float) -> float:
+	return roll_dir * _angle_step(progress) * (TAU / 8.0)
+
+
+## Shield rect in the player's unrotated local frame (on the back, opposite `facing`).
+func shield_local_rect() -> Rect2:
+	var center := Vector2(-facing * SHIELD_OFFSET, 0)
+	return Rect2(center - SHIELD_SIZE * 0.5, SHIELD_SIZE).grow(tuning.shield_padding)
+
+
+## Entry fraction [0, 1] where segment a->b (a projectile of `radius`) touches the
+## rotated shield, or -1.0 if it misses.
+## The shield is swept through every 45-degree step it passed during this tick, so a roll
+## spinning fast (relative to the sim, in slow-mo) can't skip over a projectile.
+func shield_segment_t(a: Vector2, b: Vector2, radius: float) -> float:
+	var la: Vector2 = a - global_position
+	var lb: Vector2 = b - global_position
+	var rect: Rect2 = shield_local_rect().grow(radius)
+	var best: float = -1.0
+	for k: int in range(_angle_step(roll_progress_prev), _angle_step(roll_progress) + 1):
+		var angle: float = roll_dir * k * (TAU / 8.0)
+		var t: float = Collide.segment_rect_t(la.rotated(-angle), lb.rotated(-angle), rect)
+		if t >= 0.0 and (best < 0.0 or t < best):
+			best = t
+	return best
+
+
+func is_grab_active() -> bool:
+	return alive and action == Action.GRAB_ACTIVE and held_projectile_id == -1
+
+
+func grab_center() -> Vector2:
+	return global_position + aim * tuning.grab_offset
+
+
+func hand_position() -> Vector2:
+	return global_position + aim * tuning.hold_distance
+
+
+## Damage hurtbox: smaller than the sprite, and shorter (anchored at the feet) while
+## crouching/sliding.
+func hurtbox() -> Rect2:
+	var size: Vector2 = tuning.crouch_hurtbox_size if sliding else tuning.hurtbox_size
+	if sliding:
+		return Rect2(feet_position() - Vector2(size.x * 0.5, size.y), size)
+	return Rect2(global_position - size * 0.5, size)
+
+
+func on_grab_success(projectile_id: int) -> void:
+	held_projectile_id = projectile_id
+	_set_action(Action.HOLDING, 0)
+
+
+## Applies damage + knockback. Returns true if this hit was lethal.
+func take_hit(damage: int, dir: Vector2, attacker_id: int) -> bool:
+	if not alive or is_invulnerable():
+		return false
+	health = maxi(health - damage, 0)
+	last_attacker_id = attacker_id
+	var d: Vector2 = dir.normalized() if dir.length_squared() > 0.0001 else Vector2(-facing, 0)
+	velocity = Vector2(d.x * tuning.knockback_speed, d.y * tuning.knockback_speed * 0.5 - tuning.knockback_lift)
+	hitstun_left = tuning.hitstun_ticks
+	invuln_left = maxi(invuln_left, tuning.hit_invuln_ticks)
+	roll_buffer_left = 0
+	grab_buffer_left = 0
+	shoot_buffer_left = 0
+	sliding = false
+	wall_sliding = false
+	wall_coyote_left = 0
+	jump_cut_armed = false
+	jump_hold_left = 0
+	held_projectile_id = -1
+	_set_action(Action.NONE, 0)
+	return health <= 0
+
+
+func die() -> void:
+	alive = false
+	velocity = Vector2.ZERO
+	respawn_left = tuning.respawn_ticks
+	held_projectile_id = -1
+	_set_action(Action.NONE, 0)
+
+
+func respawn(at: Vector2) -> void:
+	position = at
+	render_prev = at
+	velocity = Vector2.ZERO
+	health = tuning.max_health
+	alive = true
+	invuln_left = tuning.spawn_invuln_ticks
+	hitstun_left = 0
+	roll_cooldown_left = 0
+	shoot_cooldown_left = 0
+	jump_buffer_left = 0
+	coyote_left = 0
+	jump_cut_armed = false
+	jump_hold_left = 0
+	stick_aim_left = 0
+	last_attacker_id = -1
+	held_projectile_id = -1
+	was_on_floor = false
+	skidding = false
+	sliding = false
+	wall_sliding = false
+	on_wall_air = false
+	wall_coyote_left = 0
+	wall_jump_lock_left = 0
+	wall_bounce_left = 0
+	roll_buffer_left = 0
+	grab_buffer_left = 0
+	shoot_buffer_left = 0
+	_set_action(Action.NONE, 0)
+
+
+# ---------------------------------------------------------------- visuals only
+
+func _build_visuals() -> void:
+	_visual = Node2D.new()
+	_visual.name = "Visual"
+	add_child(_visual)
+
+	sprite = Sprite2D.new()
+	sprite.texture = _make_body_texture(color)
+	var mat := ShaderMaterial.new()
+	mat.shader = HIT_FLASH_SHADER
+	sprite.material = mat
+	_visual.add_child(sprite)
+
+	_shield_visual = Node2D.new()
+	_shield_visual.material = FxResources.unshaded_material()
+	_shield_visual.draw.connect(_draw_shield)
+	sprite.add_child(_shield_visual)
+
+	_overlay = Node2D.new()
+	_overlay.material = FxResources.unshaded_material()
+	_overlay.draw.connect(_draw_overlay)
+	_visual.add_child(_overlay)
+
+	_light = PointLight2D.new()
+	_light.texture = FxResources.light_texture()
+	_light.texture_scale = 0.9
+	_light.energy = 0.55
+	_light.color = color.lerp(Color.WHITE, 0.5)
+	_visual.add_child(_light)
+
+
+## Draw between the previous and current sim positions (alpha 0..1), so motion stays
+## smooth at full speed and in slow motion. Visual only.
+func apply_render_interpolation(alpha: float) -> void:
+	_render_alpha = alpha
+	if _visual != null:
+		_visual.position = (render_prev - global_position) * (1.0 - alpha)
+
+
+## Visual only: squash/stretch the sprite (e.g. (1.25, 0.75) = squashed flat).
+func visual_squash(scale_xy: Vector2) -> void:
+	_squash = scale_xy
+
+
+## Visual only: kick the gun back along the aim by `pixels`.
+func visual_gun_kick(pixels: float) -> void:
+	_gun_kick = pixels
+
+
+func _process(delta: float) -> void:
+	if sprite == null:
+		return
+	var settle: float = 1.0 - exp(-16.0 * delta)
+	_squash = _squash.lerp(SLIDE_POSE if sliding and alive else Vector2.ONE, settle)
+	_gun_kick = lerpf(_gun_kick, 0.0, settle)
+	sprite.scale = _squash
+	# Keep the feet planted while squashed/stretched.
+	sprite.position = Vector2(0, (1.0 - _squash.y) * BODY_SIZE.y * 0.5)
+	sprite.flip_h = facing < 0
+	# Spin interpolated between ticks, still in 45-degree steps.
+	sprite.rotation = _angle_for_progress(lerpf(roll_progress_prev, roll_progress, _render_alpha)) \
+		if action == Action.ROLLING else 0.0
+	var blink: bool = invuln_left > 0 and Engine.get_process_frames() % 8 < 4
+	sprite.visible = alive and not blink
+	_overlay.visible = alive
+	_shield_visual.position = Vector2(-facing * SHIELD_OFFSET, 0)
+	_shield_visual.queue_redraw()
+	_light.visible = alive
+	_overlay.queue_redraw()
+
+
+func _draw_overlay() -> void:
+	_overlay.draw_line(aim * (3.0 - _gun_kick), aim * (9.0 - _gun_kick), Color(0.85, 0.85, 0.9), 2.0)
+	_overlay.draw_rect(Rect2((aim * 24.0).round() - Vector2.ONE, Vector2(2, 2)), color)
+	match action:
+		Action.GRAB_ACTIVE:
+			_overlay.draw_arc(aim * tuning.grab_offset, tuning.grab_radius, 0.0, TAU, 20, Color(1, 0.9, 0.3, 0.9), 1.0)
+		Action.GRAB_WHIFF:
+			_overlay.draw_arc(aim * tuning.grab_offset, tuning.grab_radius, 0.0, TAU, 20, Color(1, 0.25, 0.2, 0.4), 1.0)
+
+
+## The shield strapped to the player's back (rotates with the sprite during a roll).
+func _draw_shield() -> void:
+	var active: bool = is_shield_active()
+	var r := Rect2(-SHIELD_SIZE * 0.5, SHIELD_SIZE)
+	_shield_visual.draw_rect(r, Color(0.85, 0.92, 1.0) if active else Color(0.5, 0.53, 0.6))
+	_shield_visual.draw_rect(Rect2(r.position, Vector2(r.size.x, 1)), Color(1, 1, 1) if active else Color(0.75, 0.78, 0.85))
+	_shield_visual.draw_rect(Rect2(r.position + Vector2(0, r.size.y - 1), Vector2(r.size.x, 1)), Color(0.3, 0.32, 0.4))
+
+
+static func _make_body_texture(c: Color) -> ImageTexture:
+	var w: int = int(BODY_SIZE.x)
+	var h: int = int(BODY_SIZE.y)
+	var img := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(c)
+	var dark: Color = c.darkened(0.5)
+	for x: int in w:
+		img.set_pixel(x, 0, dark)
+		img.set_pixel(x, h - 1, dark)
+	for y: int in h:
+		img.set_pixel(0, y, dark)
+		img.set_pixel(w - 1, y, dark)
+	for x: int in range(5, 9):
+		img.set_pixel(x, 4, Color.WHITE)
+		img.set_pixel(x, 5, Color(0.2, 0.2, 0.3))
+	return ImageTexture.create_from_image(img)
