@@ -46,6 +46,8 @@ func _run() -> void:
 	await _test_clip_reload_and_empty()
 	await _idle(60)
 	await _test_punch_reflects_physical_only()
+	await _idle(60)
+	await _test_grenades()
 	if _failures == 0:
 		print("ALL TESTS PASSED")
 	else:
@@ -204,6 +206,40 @@ func _test_punch_reflects_physical_only() -> void:
 
 
 # ------------------------------------------------------------------ helpers
+
+## Grenades: the equip button puts one in hand, shoot throws it (fuse running), and a
+## stick grenade explodes the moment it touches another player.
+func _test_grenades() -> void:
+	var none: Array[int] = []
+	var one_frag: Array[int] = [Throwables.FRAG]
+	player.reset_loadout(none, one_frag)
+	var equip := _input(Vector2.RIGHT)
+	equip.set_buttons(PlayerInput.EQUIP_THROWABLE, PlayerInput.EQUIP_THROWABLE)
+	await _step(equip)
+	_check(player.equipped == Player.Equip.THROWABLE, "grenade: equip button puts it in hand")
+	var throw := _input(Vector2.RIGHT)
+	throw.set_buttons(PlayerInput.SHOOT, PlayerInput.SHOOT)
+	await _step(throw)  # press: winds up
+	await _step(_input(Vector2.RIGHT))  # release: throws
+	var frag: Projectile = null
+	for p: Projectile in world.projectiles.projectiles:
+		if p.kind == Projectile.Kind.GRENADE:
+			frag = p
+	_check(frag != null and frag.fuse_left > 0, "grenade: thrown with its fuse running")
+	_check(player.throwables.is_empty(), "grenade: removed from the inventory")
+	_check(player.equipped == Player.Equip.FISTS, "grenade: out of grenades falls back to fists")
+
+	var stick: Projectile = world.projectiles.spawn_grenade(Throwables.STICK, ENEMY_ID, player.global_position + Vector2(30, 0), Vector2(-200, 0))
+	stick.gravity = 0.0
+	var stick_id: int = stick.id
+	var health_before: int = player.health
+	for t: int in 30:
+		await _step(_input(Vector2.RIGHT))
+		if world.projectiles.find(stick_id) == null:
+			break
+	_check(world.projectiles.find(stick_id) == null, "stick grenade: explodes on touching a player")
+	_check(player.health < health_before or not player.alive, "stick grenade: the blast hurts")
+
 
 func _input(aim: Vector2) -> PlayerInput:
 	var inp := PlayerInput.new()

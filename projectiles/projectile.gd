@@ -1,10 +1,11 @@
 class_name Projectile
 extends Node2D
 ## A lightweight projectile: plain state + drawing. No physics body; all movement and
-## overlap checks are done by ProjectileManager. Also used for thrown weapons.
+## overlap checks are done by ProjectileManager. Also used for thrown weapons and for
+## grenades (Kind.GRENADE: weapon_id is the Throwables id).
 
 enum State { FLYING, HELD, DEFLECTED }
-enum Kind { BULLET, THROWN_WEAPON }
+enum Kind { BULLET, THROWN_WEAPON, GRENADE }
 
 ## Slow-mo circle radius at maximum slowdown, as a multiple of the bullet radius.
 const SLOWMO_CIRCLE_MAX_MULT: float = 5.0
@@ -39,6 +40,10 @@ var caught_speed: float = 0.0
 var age_ticks: int = 0
 ## Thrown weapons: surfaces bounced off so far.
 var bounces: int = 0
+## Grenades: ticks until it explodes (keeps counting while caught and held).
+var fuse_left: int = 0
+## Grenades: lying still on a floor (no physics until something moves it).
+var resting: bool = false
 ## Reflect chain length: each shield reflect adds speed and damage.
 var deflect_count: int = 0
 ## Set once the reflect chain is long enough for the payoff (new look, big hit).
@@ -87,7 +92,7 @@ func refresh_visual() -> void:
 func apply_render_interpolation(alpha: float) -> void:
 	if _visual != null:
 		_visual.position = (render_prev - position) * (1.0 - alpha)
-		if kind == Kind.THROWN_WEAPON or gravity != 0.0 or chain_hot:
+		if kind != Kind.BULLET or gravity != 0.0 or chain_hot:
 			_visual.queue_redraw()  # spinning gun / curving trail
 
 
@@ -103,6 +108,14 @@ func _draw_visual() -> void:
 	if _slowmo_amount > 0.001:
 		var r: float = radius * lerpf(1.0, SLOWMO_CIRCLE_MAX_MULT, _slowmo_amount)
 		_visual.draw_arc(Vector2.ZERO, r, 0.0, TAU, 32, Color(c, 0.5), 1.0)
+
+	if kind == Kind.GRENADE:
+		# Tumbles while flying; its lamp blinks faster and faster as the fuse runs down.
+		var period: int = 30 if fuse_left > 180 else (14 if fuse_left > 60 else 6)
+		var angle: float = 0.0 if resting or state == State.HELD else age_ticks * 0.35
+		_visual.draw_arc(Vector2.ZERO, radius + 3.0, 0.0, TAU, 12, Color(c, 0.55), 1.0)  # whose it is
+		Throwables.draw(_visual, weapon_id, Vector2.ZERO, angle, fuse_left % period < period / 2.0)
+		return
 
 	if kind == Kind.THROWN_WEAPON:
 		# The gun itself, tumbling through the air.

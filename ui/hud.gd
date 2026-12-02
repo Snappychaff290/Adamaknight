@@ -127,20 +127,28 @@ func _process(delta: float) -> void:
 		_fills[i].size.x = roundf(_bar_x[i] * ratio)
 
 
-## Inventory line: ">LASER 3/2  PELLET 20/2" (> = equipped, rounds/spare clips).
+## Inventory line: "LASER 3/2  >G:FSF" (> = equipped; gun rounds/spare clips; G: = carried
+## grenades by initial, in throw order; ">FISTS" is shown only while fists are equipped).
 func _weapons_text(p: Player) -> String:
-	if p.weapon_ids.is_empty():
-		return "FISTS" if p.alive else ""
+	if not p.alive:
+		return ""
 	var parts: PackedStringArray = []
+	if p.equipped == Player.Equip.FISTS:
+		parts.append(">FISTS")
 	for slot: int in p.weapon_ids.size():
 		var def: WeaponDef = Weapons.get_def(p.weapon_ids[slot])
-		var current: bool = slot == p.weapon_index
+		var current: bool = slot == p.weapon_index and p.equipped == Player.Equip.GUN
 		var ammo: String = "%d/%d" % [p.weapon_ammo[slot], p.weapon_clips[slot]]
-		if current and p.reload_left > 0:
+		if p.reload_left > 0:
 			ammo = "RELOAD"
 		elif p.weapon_ammo[slot] <= 0 and p.weapon_clips[slot] <= 0:
 			ammo = "EMPTY"
 		parts.append("%s%s %s" % [">" if current else "", def.display_name, ammo])
+	if not p.throwables.is_empty():
+		var initials: String = ""
+		for throwable_id: int in p.throwables:
+			initials += Throwables.name_of(throwable_id).left(1)
+		parts.append("%sG:%s" % [">" if p.equipped == Player.Equip.THROWABLE else "", initials])
 	return "  ".join(parts)
 
 

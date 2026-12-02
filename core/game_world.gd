@@ -20,6 +20,7 @@ signal weapon_exploded(pos: Vector2, owner_id: int)
 signal player_disarmed(player_id: int, pos: Vector2)
 signal weapon_picked_up(player_id: int, pos: Vector2, weapon_id: int)
 signal weapon_switched(player_id: int)
+signal grenade_bounced(pos: Vector2, normal: Vector2)
 signal weapon_reload_started(player_id: int)
 ## Pulled the trigger on a completely empty weapon.
 signal weapon_dry_fired(player_id: int)
@@ -68,6 +69,8 @@ signal match_finished(winner_id: int)
 @export var countdown_ticks: int = 150
 ## Weapons every player spawns (and respawns) with: see Weapons for ids.
 @export var start_weapons: Array[int] = [Weapons.PELLET]
+## Throwables (Throwables ids) every player (re)spawns with.
+@export var start_throwables: Array[int] = [Throwables.FRAG]
 ## Players below this y die (fell out of the level).
 @export var kill_y: float = 1000.0
 
@@ -141,7 +144,7 @@ func add_player(p: Player) -> void:
 	stat_best_chain.append(0)
 	_carried.append(PlayerInput.new())
 	add_child(p)
-	p.reset_loadout(start_weapons)
+	p.reset_loadout(start_weapons, start_throwables)
 	move_child(projectiles, -1)
 
 
@@ -329,7 +332,7 @@ func punch(p: Player) -> void:
 
 
 ## Throws `p`'s current weapon (full or empty) along its aim. It explodes on impact.
-func throw_weapon(p: Player) -> void:
+func throw_weapon(p: Player, weapon_id: int) -> void:
 	var from: Vector2 = p.global_position + p.aim * p.tuning.muzzle_distance
 	if not projectiles.raycast_world(p.global_position, from).is_empty():
 		from = p.global_position  # hand is inside a wall: release from the body instead
@@ -341,7 +344,23 @@ func throw_weapon(p: Player) -> void:
 	# The thrower's own velocity carries into the throw.
 	var throw_velocity: Vector2 = p.aim * projectiles.weapon_throw_speed * mult \
 		+ p.velocity * projectiles.throw_inherit_velocity
-	projectiles.spawn_thrown_weapon(p.current_weapon_id(), p.player_id, from, throw_velocity)
+	projectiles.spawn_thrown_weapon(weapon_id, p.player_id, from, throw_velocity)
+	weapon_thrown.emit(from, p.aim, p.player_id)
+
+
+## Throws grenade `throwable_id` from `p`'s hand along the aim, plus the thrower's velocity.
+## Normally it's practically a drop (grenade_throw_speed); only during a dodge roll is it
+## really thrown (grenade_roll_throw_speed).
+func throw_grenade(p: Player, throwable_id: int, wind_up: float = 0.0) -> void:
+	var from: Vector2 = p.global_position + p.aim * p.tuning.muzzle_distance
+	if not projectiles.raycast_world(p.global_position, from).is_empty():
+		from = p.global_position  # hand is inside a wall: release from the body instead
+	var speed: float = lerpf(projectiles.grenade_throw_speed, projectiles.grenade_charged_throw_speed, clampf(wind_up, 0.0, 1.0))
+	if p.roll_phase == Player.RollPhase.ROLLING:
+		speed = projectiles.grenade_roll_throw_speed
+	var throw_velocity: Vector2 = p.aim * speed \
+		+ p.velocity * projectiles.grenade_inherit_velocity
+	projectiles.spawn_grenade(throwable_id, p.player_id, from, throw_velocity)
 	weapon_thrown.emit(from, p.aim, p.player_id)
 
 
@@ -406,5 +425,5 @@ func respawn_player(p: Player) -> void:
 			best_dist = nearest
 			best = sp
 	p.respawn(best)
-	p.reset_loadout(start_weapons)
+	p.reset_loadout(start_weapons, start_throwables)
 	player_respawned.emit(p.player_id, best)

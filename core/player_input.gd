@@ -8,10 +8,14 @@ const JUMP: int = 1
 const SHOOT: int = 2
 const ROLL: int = 4
 const GRAB: int = 8
-## Cycle to the next weapon in the inventory.
-const SWITCH: int = 16
+## Equip fists (punch).
+const EQUIP_FISTS: int = 16
 ## Throw the current weapon.
 const THROW: int = 32
+## Equip the carried gun / the carried throwables (grenades).
+const EQUIP_GUN: int = 64
+const EQUIP_THROWABLE: int = 128
+const EQUIP_MASK: int = EQUIP_FISTS | EQUIP_GUN | EQUIP_THROWABLE
 
 ## Movement axes, each in [-1, 1] (+y is down).
 var move: Vector2 = Vector2.ZERO
@@ -31,8 +35,11 @@ var roll_held: bool = false
 var roll_pressed: bool = false
 var grab_held: bool = false
 var grab_pressed: bool = false
-var switch_held: bool = false
-var switch_pressed: bool = false
+var equip_fists_pressed: bool = false
+var equip_gun_pressed: bool = false
+var equip_throwable_pressed: bool = false
+## Held state of the three equip buttons (only kept so masks round-trip).
+var _equip_held: int = 0
 var throw_held: bool = false
 var throw_pressed: bool = false
 
@@ -42,22 +49,26 @@ func set_buttons(held: int, pressed: int) -> void:
 	shoot_held = (held & SHOOT) != 0
 	roll_held = (held & ROLL) != 0
 	grab_held = (held & GRAB) != 0
-	switch_held = (held & SWITCH) != 0
+	_equip_held = held & EQUIP_MASK
 	throw_held = (held & THROW) != 0
 	jump_pressed = (pressed & JUMP) != 0
 	shoot_pressed = (pressed & SHOOT) != 0
 	roll_pressed = (pressed & ROLL) != 0
 	grab_pressed = (pressed & GRAB) != 0
-	switch_pressed = (pressed & SWITCH) != 0
+	equip_fists_pressed = (pressed & EQUIP_FISTS) != 0
+	equip_gun_pressed = (pressed & EQUIP_GUN) != 0
+	equip_throwable_pressed = (pressed & EQUIP_THROWABLE) != 0
 	throw_pressed = (pressed & THROW) != 0
 
 
 func held_mask() -> int:
-	return _mask(jump_held, shoot_held, roll_held, grab_held, switch_held, throw_held)
+	return _mask(jump_held, shoot_held, roll_held, grab_held, throw_held) | _equip_held
 
 
 func pressed_mask() -> int:
-	return _mask(jump_pressed, shoot_pressed, roll_pressed, grab_pressed, switch_pressed, throw_pressed)
+	return _mask(jump_pressed, shoot_pressed, roll_pressed, grab_pressed, throw_pressed) \
+		| (EQUIP_FISTS if equip_fists_pressed else 0) | (EQUIP_GUN if equip_gun_pressed else 0) \
+		| (EQUIP_THROWABLE if equip_throwable_pressed else 0)
 
 
 func copy() -> PlayerInput:
@@ -86,6 +97,6 @@ func equals(other: PlayerInput) -> bool:
 		and held_mask() == other.held_mask() and pressed_mask() == other.pressed_mask()
 
 
-static func _mask(j: bool, s: bool, r: bool, g: bool, w: bool, t: bool) -> int:
+static func _mask(j: bool, s: bool, r: bool, g: bool, t: bool) -> int:
 	return (JUMP if j else 0) | (SHOOT if s else 0) | (ROLL if r else 0) \
-		| (GRAB if g else 0) | (SWITCH if w else 0) | (THROW if t else 0)
+		| (GRAB if g else 0) | (THROW if t else 0)

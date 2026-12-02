@@ -30,7 +30,9 @@ static func register_actions() -> void:
 	_mouse(km, "shoot", MOUSE_BUTTON_LEFT)
 	_mouse(km, "roll", MOUSE_BUTTON_RIGHT)
 	_key(km, "grab", KEY_E)
-	_key(km, "switch_weapon", KEY_Q)
+	_key(km, "equip_fists", KEY_1)
+	_key(km, "equip_gun", KEY_2)
+	_key(km, "equip_throwable", KEY_3)
 	_key(km, "throw_weapon", KEY_F)
 
 	# --- Keyboard (arrows): arrows move/aim ---
@@ -43,16 +45,65 @@ static func register_actions() -> void:
 	_key(ka, "shoot", KEY_SLASH)
 	_key(ka, "roll", KEY_COMMA)
 	_key(ka, "grab", KEY_M)
-	_key(ka, "switch_weapon", KEY_N)
+	_key(ka, "equip_fists", KEY_8)
+	_key(ka, "equip_gun", KEY_9)
+	_key(ka, "equip_throwable", KEY_0)
 	_key(ka, "throw_weapon", KEY_B)
 
 	# --- Gamepads ---
 	for n: int in InputActions.PAD_COUNT:
 		_pad(InputActions.FIRST_PAD + n, n)
 
+	_menu_pad_controls()
+
+
+## Menus use Godot's built-in ui_* actions. Make sure any gamepad works there too:
+## A confirms, B goes back, d-pad and left stick navigate.
+static func _menu_pad_controls() -> void:
+	_ui_button(&"ui_accept", JOY_BUTTON_A)
+	_ui_button(&"ui_select", JOY_BUTTON_A)
+	_ui_button(&"ui_cancel", JOY_BUTTON_B)
+	_ui_button(&"ui_up", JOY_BUTTON_DPAD_UP)
+	_ui_button(&"ui_down", JOY_BUTTON_DPAD_DOWN)
+	_ui_button(&"ui_left", JOY_BUTTON_DPAD_LEFT)
+	_ui_button(&"ui_right", JOY_BUTTON_DPAD_RIGHT)
+	_ui_axis(&"ui_up", JOY_AXIS_LEFT_Y, -1.0)
+	_ui_axis(&"ui_down", JOY_AXIS_LEFT_Y, 1.0)
+	_ui_axis(&"ui_left", JOY_AXIS_LEFT_X, -1.0)
+	_ui_axis(&"ui_right", JOY_AXIS_LEFT_X, 1.0)
+
+
+## Adds a gamepad button (any pad) to a ui_* action unless it's already there.
+static func _ui_button(action: StringName, button: JoyButton) -> void:
+	if not InputMap.has_action(action):
+		InputMap.add_action(action)
+	for ev: InputEvent in InputMap.action_get_events(action):
+		var jb := ev as InputEventJoypadButton
+		if jb != null and jb.button_index == button:
+			return
+	var new_ev := InputEventJoypadButton.new()
+	new_ev.button_index = button
+	new_ev.device = -1  # all devices
+	InputMap.action_add_event(action, new_ev)
+
+
+static func _ui_axis(action: StringName, axis: JoyAxis, value: float) -> void:
+	if not InputMap.has_action(action):
+		InputMap.add_action(action)
+	for ev: InputEvent in InputMap.action_get_events(action):
+		var jm := ev as InputEventJoypadMotion
+		if jm != null and jm.axis == axis and signf(jm.axis_value) == signf(value):
+			return
+	var new_ev := InputEventJoypadMotion.new()
+	new_ev.axis = axis
+	new_ev.axis_value = value
+	new_ev.device = -1
+	InputMap.action_add_event(action, new_ev)
+
 
 ## Standard twin-stick layout. Left stick/D-pad move, right stick aim, A jump,
-## RB (R1) shoot, LT (L2) grab, LB (L1) roll, Y switch weapon, RT (R2) throw weapon.
+## RB (R1) shoot / punch / throw grenade, LT (L2) grab, LB (L1) roll, RT (R2) throw gun,
+## X equip fists, Y equip gun, B equip throwables.
 static func _pad(device: int, joypad: int) -> void:
 	_axis(device, "move_left", joypad, JOY_AXIS_LEFT_X, -1.0)
 	_axis(device, "move_right", joypad, JOY_AXIS_LEFT_X, 1.0)
@@ -69,7 +120,9 @@ static func _pad(device: int, joypad: int) -> void:
 	_button(device, "jump", joypad, JOY_BUTTON_A)
 	_button(device, "shoot", joypad, JOY_BUTTON_RIGHT_SHOULDER)
 	_axis(device, "grab", joypad, JOY_AXIS_TRIGGER_LEFT, 1.0)
-	_button(device, "switch_weapon", joypad, JOY_BUTTON_Y)
+	_button(device, "equip_fists", joypad, JOY_BUTTON_X)
+	_button(device, "equip_gun", joypad, JOY_BUTTON_Y)
+	_button(device, "equip_throwable", joypad, JOY_BUTTON_B)
 	_axis(device, "throw_weapon", joypad, JOY_AXIS_TRIGGER_RIGHT, 1.0)
 	_button(device, "roll", joypad, JOY_BUTTON_LEFT_SHOULDER)
 

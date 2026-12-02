@@ -61,6 +61,7 @@ func setup(game_world: GameWorld, shake_camera: ShakeCamera) -> void:
 	world.player_staggered.connect(_on_player_staggered)
 	world.chain_hit.connect(_on_chain_hit)
 	world.weapon_switched.connect(_on_weapon_switched)
+	world.grenade_bounced.connect(_on_grenade_bounced)
 	world.weapon_reload_started.connect(_on_weapon_reload_started)
 	world.weapon_dry_fired.connect(_on_weapon_dry_fired)
 	world.projectile_blocked.connect(_on_blocked)
@@ -179,9 +180,9 @@ func _on_weapon_exploded(pos: Vector2, owner_id: int) -> void:
 
 
 func _on_weapon_picked_up(player_id: int, pos: Vector2, weapon_id: int) -> void:
-	var def: WeaponDef = Weapons.get_def(weapon_id)
-	RingPop.spawn(self, pos, def.color, 10.0, 3.0, 0.12)
-	Sparks.burst(self, pos, Vector2.UP, def.color, 8, 180.0, 70.0, 0.3)
+	var item_col: Color = PickupManager.item_color(weapon_id)
+	RingPop.spawn(self, pos, item_col, 10.0, 3.0, 0.12)
+	Sparks.burst(self, pos, Vector2.UP, item_col, 8, 180.0, 70.0, 0.3)
 	_flash_player(player_id, 0.35, 0.0)
 	sfx.play("pickup")
 
@@ -210,6 +211,11 @@ func _on_player_disarmed(_player_id: int, pos: Vector2) -> void:
 	RingPop.spawn(self, pos, Color(1, 1, 1, 0.9), 3.0, 16.0, 0.15)
 	Sparks.burst(self, pos, Vector2.UP, Color(0.9, 0.9, 0.95), 6, 90.0, 120.0, 0.25)
 	sfx.play("dry", 0.7)
+
+
+func _on_grenade_bounced(pos: Vector2, normal: Vector2) -> void:
+	Sparks.burst(self, pos, normal, Color(0.85, 0.85, 0.8), 3, 70.0, 60.0, 0.15)
+	sfx.play("dry", _rng.randf_range(1.2, 1.5))
 
 
 func _on_weapon_switched(_player_id: int) -> void:

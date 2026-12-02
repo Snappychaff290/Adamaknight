@@ -167,6 +167,11 @@ extends Resource
 ## Thickness of the punch (generous: it helps the attacker).
 @export var punch_radius: float = 7.0
 @export var punch_cooldown_ticks: int = 20
+## Ticks between grenade throws.
+@export var throwable_cooldown_ticks: int = 24
+## Holding shoot with a grenade winds the throw up over this many ticks (full = a little
+## further: ProjectileManager.grenade_charged_throw_speed).
+@export var throwable_charge_ticks: int = 30
 @export var punch_knockback_mult: float = 1.3
 ## Punching a surface (ground, wall, ceiling) pushes you away from it at this speed.
 ## Punch the ground to pop upward.

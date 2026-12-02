@@ -74,6 +74,28 @@ extends Node2D
 @export var explosion_hitstop_ticks: int = 5
 ## Thrown weapons trigger slow motion only this much compared to bullets.
 @export var weapon_slowmo_factor: float = 0.5
+@export_group("Grenades")
+## Normal grenade throw: barely more than a drop just in front of the player (plus the
+## thrower's own velocity). It arcs under grenade_gravity.
+@export var grenade_throw_speed: float = 45.0
+## Fully wound-up throw (hold shoot): only a little further; still short.
+@export var grenade_charged_throw_speed: float = 110.0
+## Thrown DURING a dodge roll: the roll puts real momentum into it.
+@export var grenade_roll_throw_speed: float = 300.0
+@export var grenade_inherit_velocity: float = 1.0
+@export var grenade_gravity: float = 520.0
+## Grenade blast: hits EVERYONE in range, including whoever threw it, and disarms.
+@export var grenade_explosion_radius: float = 52.0
+@export var grenade_explosion_damage: int = 40
+@export var grenade_explosion_knockback_mult: float = 1.8
+## Bounce: fraction of the speed INTO a surface that comes back out / ALONG it that is kept.
+@export var grenade_bounce_restitution: float = 0.45
+@export var grenade_bounce_friction: float = 0.75
+## A bounce on a floor that leaves it slower than this puts it to rest.
+@export var grenade_rest_speed: float = 40.0
+## A roll shield bats a grenade back toward its thrower at speed x this (at least throw speed).
+@export var grenade_bat_speed_mult: float = 1.2
+@export_group("Thrown weapon bounces")
 ## A thrown weapon only explodes on a surface it hits nearly head-on: within this many
 ## degrees of straight into it. Shallower hits bounce off instead.
 @export var weapon_explode_max_angle_degrees: float = 45.0
@@ -174,6 +196,30 @@ func spawn_thrown_weapon(weapon_id: int, owner_id: int, pos: Vector2, throw_velo
 	return p
 
 
+## Spawns grenade `throwable_id` (Throwables). Its fuse starts now. Grenades never trigger
+## proximity slow motion.
+func spawn_grenade(throwable_id: int, owner_id: int, pos: Vector2, throw_velocity: Vector2) -> Projectile:
+	var p := Projectile.new()
+	p.id = _next_id
+	_next_id += 1
+	p.owner_id = owner_id
+	p.original_owner_id = owner_id
+	p.kind = Projectile.Kind.GRENADE
+	p.weapon_id = throwable_id
+	p.position = pos
+	p.render_prev = pos
+	p.velocity = throw_velocity
+	p.radius = Throwables.RADIUS[throwable_id]
+	p.gravity = grenade_gravity
+	p.fuse_left = Throwables.FUSE_TICKS[throwable_id]
+	p.catchable = true
+	p.glow = false
+	p.slowmo_factor = 0.0
+	projectiles.append(p)
+	add_child(p)
+	return p
+
+
 ## With more than two players not every projectile slows time: each one gets a chance
 ## when it is created (2 players: always, 3: 2/3, 4: 1/3). Uses the seeded RNG, so it is
 ## deterministic. A projectile that loses the roll never triggers slow motion.
@@ -217,6 +263,9 @@ func tick(players: Array[Player]) -> void:
 
 
 func _tick_one(p: Projectile, players: Array[Player]) -> void:
+	if p.kind == Projectile.Kind.GRENADE:
+		_tick_grenade(p, players)
+		return
 	p.age_ticks += 1
 	if p.state == Projectile.State.HELD:
 		var holder: Player = world.get_player(p.holder_id)
@@ -272,6 +321,94 @@ func _tick_one(p: Projectile, players: Array[Player]) -> void:
 			var normal: Vector2 = wall["normal"]
 			world.projectile_hit_wall.emit(to, normal)
 			p.alive = false
+
+
+## Grenades: the fuse counts down (also while held); they bounce off surfaces and come to
+## rest on floors; a grab catches them, a roll shield bats them back at the thrower, and
+## impact types (stick) explode on touching a player. Frags pass through players.
+func _tick_grenade(p: Projectile, players: Array[Player]) -> void:
+	p.age_ticks += 1
+	p.fuse_left -= 1
+	if p.state == Projectile.State.HELD:
+		var holder: Player = world.get_player(p.holder_id)
+		if holder == null or not holder.alive or holder.held_projectile_id != p.id:
+			# Dropped (holder died): falls where it was.
+			p.state = Projectile.State.FLYING
+			p.holder_id = -1
+			p.velocity = Vector2.ZERO
+		else:
+			p.position = holder.hand_position()
+	if p.fuse_left <= 0:
+		_explode(p, p.position, players, true)
+		return
+	if p.state == Projectile.State.HELD:
+		return
+	if p.state == Projectile.State.FLYING and p.resting and p.velocity != Vector2.ZERO:
+		p.resting = false  # something threw / batted it
+
+	var from: Vector2 = p.position
+	var to: Vector2 = from
+	var wall: Dictionary = {}
+	if not p.resting:
+		p.velocity.y += p.gravity * Tick.DT
+		to = from + p.velocity * Tick.DT
+		wall = raycast_world(from, to)
+		if not wall.is_empty():
+			to = wall["position"]
+
+	var impact: bool = Throwables.IMPACT[p.weapon_id]
+	for pl: Player in players:
+		if not pl.alive or pl.player_id == p.owner_id:
+			continue
+		if pl.is_grab_active() \
+				and Collide.segment_circle(from, to, pl.grab_center(), pl.tuning.grab_radius + p.radius):
+			p.resting = false
+			_grab(p, pl)
+			return
+		var shield_t: float = -1.0
+		if pl.is_shield_active() and not p.resting:
+			shield_t = pl.shield_segment_t(from, to, p.radius)
+		var body_t: float = -1.0
+		if impact and not pl.is_invulnerable():
+			body_t = Collide.segment_rect_t(from, to, pl.hurtbox().grow(p.radius))
+		if shield_t >= 0.0 and (body_t < 0.0 or shield_t <= body_t):
+			_grenade_bat(p, pl, from.lerp(to, shield_t))
+			return
+		if body_t >= 0.0:
+			_explode(p, from.lerp(to, body_t), players, true)
+			return
+
+	p.position = to
+	if wall.is_empty():
+		return
+	var normal: Vector2 = wall["normal"]
+	var into: Vector2 = normal * p.velocity.dot(normal)
+	var along: Vector2 = p.velocity - into
+	var impact_speed: float = into.length()
+	p.velocity = along * grenade_bounce_friction - into * grenade_bounce_restitution
+	p.position = to + normal * 0.5  # step off the surface so the next ray starts clear
+	if normal.y < -0.5 and p.velocity.length() < grenade_rest_speed:
+		p.velocity = Vector2.ZERO
+		p.resting = true
+	if impact_speed > 60.0:
+		world.grenade_bounced.emit(to, normal)
+
+
+## A roll shield bats a grenade back toward whoever threw it (with a little lift);
+## the roller becomes its owner. The fuse keeps running.
+func _grenade_bat(p: Projectile, pl: Player, contact: Vector2) -> void:
+	var thrower: Player = world.get_player(p.owner_id)
+	var dir: Vector2 = -p.velocity.normalized()
+	if thrower != null and thrower.alive:
+		dir = (thrower.global_position - contact).normalized()
+	var speed: float = maxf(p.velocity.length() * grenade_bat_speed_mult, grenade_roll_throw_speed)
+	p.velocity = dir * speed + Vector2(0, -60.0)
+	p.position = contact
+	p.owner_id = pl.player_id
+	p.resting = false
+	p.refresh_visual()
+	world.add_hitstop(pl.tuning.shield_hitstop_ticks)
+	world.projectile_blocked.emit(contact, dir, pl.player_id)
 
 
 ## A thrown weapon touched a wall/floor/ceiling: it explodes on a direct hit (close to
@@ -389,21 +526,25 @@ func _tick_sweeps(players: Array[Player]) -> void:
 
 ## A thrown weapon blows up: everyone but the thrower within explosion_radius is hit,
 ## rolling or not (only post-hit invulnerability protects), and disarmed.
-func _explode(p: Projectile, pos: Vector2, players: Array[Player]) -> void:
+## `grenade` = true: the bigger grenade blast, which also hits its owner.
+func _explode(p: Projectile, pos: Vector2, players: Array[Player], grenade: bool = false) -> void:
 	p.alive = false
 	p.position = pos
+	var radius: float = grenade_explosion_radius if grenade else explosion_radius
+	var damage: int = grenade_explosion_damage if grenade else explosion_damage
+	var knockback: float = grenade_explosion_knockback_mult if grenade else explosion_knockback_mult
 	world.add_hitstop(explosion_hitstop_ticks)
 	world.weapon_exploded.emit(pos, p.owner_id)
 	for pl: Player in players:
-		if not pl.alive or pl.player_id == p.owner_id or pl.is_invulnerable():
+		if not pl.alive or pl.is_invulnerable() or (pl.player_id == p.owner_id and not grenade):
 			continue
 		var offset: Vector2 = pl.global_position - pos
-		if offset.length() > explosion_radius + 6.0:
+		if offset.length() > radius + 6.0:
 			continue
 		var dir: Vector2 = offset.normalized() if offset.length() > 0.5 else Vector2.UP
-		var lethal: bool = pl.take_hit(explosion_damage, dir, p.owner_id, explosion_knockback_mult)
+		var lethal: bool = pl.take_hit(damage, dir, p.owner_id, knockback)
 		world.pickups.disarm(pl, dir)  # explosions knock the gun out of your hand
-		world.player_hit.emit(pl.player_id, pl.global_position, dir, explosion_damage)
+		world.player_hit.emit(pl.player_id, pl.global_position, dir, damage)
 		if lethal:
 			world.add_hitstop(kill_hitstop_ticks)
 			world.kill_player(pl)
@@ -445,6 +586,16 @@ func _shield_reflect(p: Projectile, pl: Player, contact: Vector2) -> void:
 func punch_reflect(pl: Player, from: Vector2, to: Vector2, dir: Vector2) -> int:
 	var count: int = 0
 	for p: Projectile in projectiles:
+		if p.alive and p.kind == Projectile.Kind.GRENADE and p.state != Projectile.State.HELD \
+				and Collide.segment_circle(from, to, p.position, pl.tuning.punch_radius + p.radius):
+			# Grenades (anyone's, even your own) are simply batted along the punch.
+			p.velocity = dir * maxf(p.velocity.length() * punch_reflect_speed_mult, punch_min_speed) + Vector2(0, -40.0)
+			p.owner_id = pl.player_id
+			p.resting = false
+			p.refresh_visual()
+			world.projectile_blocked.emit(p.position, dir, pl.player_id)
+			count += 1
+			continue
 		if not p.alive or p.kind != Projectile.Kind.BULLET or p.state == Projectile.State.HELD:
 			continue
 		if p.shot_class != WeaponDef.ShotClass.PHYSICAL or p.owner_id == pl.player_id:

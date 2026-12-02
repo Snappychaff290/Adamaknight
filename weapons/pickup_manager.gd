@@ -1,7 +1,9 @@
 class_name PickupManager
 extends Node2D
-## Weapon pickups. Each spawn point holds at most one weapon; walking over it with a free
-## inventory slot picks it up (full clips), and the point respawns a random weapon later.
+## Weapon pickups. Each spawn point holds at most one item: a gun (walk over it with no gun
+## to take it, full clips) or a grenade (taken while carrying fewer than
+## Player.MAX_THROWABLES). The point respawns a random item later. Item ids: 0..Weapons.COUNT-1
+## are guns, Weapons.COUNT + n is throwable n (`is_throwable`, `throwable_of`).
 ## Also handles LOOSE weapons: guns knocked out of a player's hand (disarmed by an
 ## explosion). They fly, land, keep their ammo, and can be picked up by anyone after a
 ## short delay. Simulation state: point_* and loose (advanced by tick(), seeded RNG).
@@ -12,6 +14,8 @@ extends Node2D
 @export var first_spawn_ticks: int = 90
 ## Distance from the player's center at which a pickup is collected.
 @export var pickup_radius: float = 22.0
+## Chance that a point spawns a grenade instead of a gun.
+@export_range(0.0, 1.0) var throwable_chance: float = 0.35
 
 ## Loose weapons: ticks before they can be picked up, and before they vanish.
 @export var loose_pickup_delay_ticks: int = 40
@@ -51,23 +55,44 @@ func tick(players: Array[Player]) -> void:
 		if point_weapon[i] < 0:
 			point_timer[i] -= 1
 			if point_timer[i] <= 0:
-				point_weapon[i] = world.rng.randi_range(0, Weapons.COUNT - 1)
+				if world.rng.randf() < throwable_chance:
+					point_weapon[i] = Weapons.COUNT + world.rng.randi_range(0, Throwables.COUNT - 1)
+				else:
+					point_weapon[i] = world.rng.randi_range(0, Weapons.COUNT - 1)
 			continue
 		for p: Player in players:
 			if not p.alive or p.global_position.distance_to(points[i]) > pickup_radius:
 				continue
 			var weapon_id: int = point_weapon[i]
-			if p.give_weapon(weapon_id):
+			var taken: bool = p.give_throwable(throwable_of(weapon_id)) if is_throwable(weapon_id) \
+				else p.give_weapon(weapon_id)
+			if taken:
 				point_weapon[i] = -1
 				point_timer[i] = respawn_ticks
 				world.weapon_picked_up.emit(p.player_id, points[i], weapon_id)
 				break
 
 
-## Knocks `p`'s current weapon out of their hand: it flies off along `dir` (and up) as a
-## loose pickup that keeps its ammo. Does nothing if they are unarmed.
+static func is_throwable(item_id: int) -> bool:
+	return item_id >= Weapons.COUNT
+
+
+static func throwable_of(item_id: int) -> int:
+	return item_id - Weapons.COUNT
+
+
+## Color of a pickup item (gun or grenade), for effects.
+static func item_color(item_id: int) -> Color:
+	if is_throwable(item_id):
+		return Throwables.color_of(throwable_of(item_id))
+	var def: WeaponDef = Weapons.get_def(item_id)
+	return def.color if def != null else Color.WHITE
+
+
+## Knocks the gun out of `p`'s hand: it flies off along `dir` (and up) as a loose pickup
+## that keeps its ammo. Does nothing if the gun isn't in hand (unarmed or holstered).
 func disarm(p: Player, dir: Vector2) -> void:
-	if p.weapon_ids.is_empty():
+	if not p.gun_out():
 		return
 	var l := Loose.new()
 	l.weapon_id = p.weapon_ids[p.weapon_index]
@@ -111,12 +136,13 @@ func _tick_loose(players: Array[Player]) -> void:
 				break
 
 
-## Position of the closest waiting pickup, or Vector2.INF if there is none.
-func nearest_available(from: Vector2) -> Vector2:
+## Position of the closest waiting pickup, or Vector2.INF if there is none. Guns always
+## count; grenades only with `want_throwables`.
+func nearest_available(from: Vector2, want_throwables: bool = false) -> Vector2:
 	var best := Vector2.INF
 	var best_d: float = INF
 	for i: int in points.size():
-		if point_weapon[i] >= 0:
+		if point_weapon[i] >= 0 and (want_throwables or not is_throwable(point_weapon[i])):
 			var d: float = from.distance_to(points[i])
 			if d < best_d:
 				best_d = d
@@ -144,10 +170,14 @@ func _draw() -> void:
 	for i: int in points.size():
 		if point_weapon[i] < 0:
 			continue
-		var def: WeaponDef = Weapons.get_def(point_weapon[i])
+		var item_col: Color = item_color(point_weapon[i])
 		var pos: Vector2 = points[i] + Vector2(0, roundf(sin(time * 3.0 + i) * 2.0))
-		draw_circle(pos, 11.0, Color(def.color, 0.12))
-		draw_arc(pos, 11.0, 0.0, TAU, 20, Color(def.color, 0.45), 1.0)
+		draw_circle(pos, 11.0, Color(item_col, 0.12))
+		draw_arc(pos, 11.0, 0.0, TAU, 20, Color(item_col, 0.45), 1.0)
+		if is_throwable(point_weapon[i]):
+			Throwables.draw(self, throwable_of(point_weapon[i]), pos)
+			continue
+		var def: WeaponDef = Weapons.get_def(point_weapon[i])
 		Weapons.draw_gun(self, point_weapon[i], pos - Vector2(def.gun_length * 0.5, 0), Vector2.RIGHT)
 	for l: Loose in loose:
 		var def: WeaponDef = Weapons.get_def(l.weapon_id)

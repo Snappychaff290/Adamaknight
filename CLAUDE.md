@@ -124,7 +124,32 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   taken while unarmed, so throw your gun to swap). Stored in parallel arrays
   (`weapon_ids`, `weapon_ammo`, `weapon_clips`). A gun has `clips` clips of `clip_size`
   rounds and reloads automatically (`reload_ticks`). When all are spent it is empty. Players
-  (re)spawn with `GameWorld.start_weapons`. `PickupManager` spawns random guns at fixed points.
+  (re)spawn with `GameWorld.start_weapons` and `start_throwables`. `PickupManager` spawns
+  random guns and grenades at fixed points (item id `Weapons.COUNT + n` = throwable n).
+- **Equip (fists / gun / throwables):** `Player.equipped` (`Equip.FISTS/GUN/THROWABLE`)
+  decides what the shoot button does: punch, fire the gun, or throw a grenade. Buttons
+  (`PlayerInput.EQUIP_*`): keyboard+mouse 1 / 2 / 3, arrows keyboard 8 / 9 / 0, gamepad
+  X / Y / B. Equipping something you don't carry is ignored. Picking up a gun with fists
+  out equips it; losing the gun falls back to fists; throwing the last grenade falls back
+  to the gun, else fists (`_validate_equip`). `current_weapon()` is the gun IN HAND (null
+  when holstered); `has_gun()` = carried at all. A holstered gun doesn't reload, can still
+  be thrown (R2 / F), and isn't knocked away by explosions.
+- **Throwables (grenades)** (`weapons/throwables.gd`, ids `Throwables.FRAG/STICK`): a
+  player carries up to `Player.MAX_THROWABLES` (3, any mix, `Player.throwables`, thrown
+  first to last). A thrown grenade is a `Projectile` of `Kind.GRENADE`
+  (`ProjectileManager.spawn_grenade`, `_tick_grenade`): throw velocity = aim x
+  `grenade_throw_speed` (tiny: practically a drop; holding shoot winds it up over
+  `throwable_charge_ticks` toward `grenade_charged_throw_speed`, a little further, released
+  to throw) + the thrower's velocity, or aim x
+  `grenade_roll_throw_speed` when thrown during a dodge roll (roll to throw far); it arcs, bounces off surfaces
+  (`grenade_bounce_*`) and comes to rest on floors (`resting`). The fuse
+  (`fuse_left`, 2.5 s = 150 ticks, `Throwables.FUSE_TICKS`) starts at the throw and keeps
+  running while caught. **Frag:** explodes only when the fuse runs out; passes through
+  players. **Stick:** also explodes on touching any player but its owner (even lying on the
+  floor). The blast (`grenade_explosion_*`) hits everyone in range INCLUDING the owner and
+  disarms. Grenades can be caught and thrown back (grab), batted back at the thrower by a
+  roll shield (`_grenade_bat`) and punched away (anyone's; the batter/puncher becomes the
+  owner). They never trigger proximity slow motion.
 - **Throwing a gun** (full or empty): throw velocity = aim x `weapon_throw_speed` + the
   thrower's own velocity. During a dodge roll the throw speed is halved in the first half
   and doubled in the second half. It arcs and explodes on any player or roll shield it touches.
@@ -143,7 +168,7 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   (`kick_center()`, `air_kick_radius`) for `air_kick_active_ticks` that damages each player once. It is refilled on landing, wall sliding and wall jumping. It is
   skipped when the floor is close enough below that the
   buffered press will become a ground jump.
-- **Punch:** with an empty hand the shoot button punches along the aim
+- **Punch:** with fists equipped the shoot button punches along the aim
   (`GameWorld.punch`): it damages players in reach (shields don't block fists), pushes the
   puncher off any surface it strikes (`punch_surface_boost`; punch the ground to pop up), or
   gives a slight lunge (`punch_lunge`) when it hits no surface.
@@ -308,6 +333,8 @@ Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core
 - `PauseMenu` (Esc / Start) pauses the tree and offers Resume / Restart / Main Menu.
 - Menus are built in code with `MenuStyle` widgets and use Godot's built-in `ui_*` actions
   for keyboard/gamepad navigation (this is UI input, not gameplay input).
+  `InputSetup._menu_pad_controls` adds any gamepad's A (accept), B (back), d-pad and left
+  stick to those actions.
 
 ## Verifying changes
 The engine is the Windows Steam build, called from WSL:

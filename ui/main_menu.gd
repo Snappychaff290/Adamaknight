@@ -8,21 +8,24 @@ const CONTROLS_TEXT: String = """Pick each player's input in MATCH SETUP.
 
 KEYBOARD + MOUSE
   Move: A / D   Jump: W / Space   Crouch / slide: S   Aim: mouse
-  Shoot / punch: left click   Roll: right click   Grab: E   Throw gun: F
+  Shoot / punch / throw grenade: left click   Roll: right click   Grab: E   Throw gun: F
+  Equip fists: 1   Equip gun: 2   Equip grenades: 3
 
 KEYBOARD (ARROWS)
-  Move / aim: arrow keys   Jump: .   Shoot / punch: /   Roll: ,   Grab: M   Throw gun: B
+  Move / aim: arrow keys   Jump: .   Shoot: /   Roll: ,   Grab: M   Throw gun: B
+  Equip fists: 8   Equip gun: 9   Equip grenades: 0
 
 GAMEPAD
   Move: left stick   Aim: right stick   Jump: A   Crouch / slide: stick down
-  Shoot / punch: R1   Roll: L1   Grab: L2   Throw gun: R2
+  Shoot / punch / throw grenade: R1   Roll: L1   Grab: L2   Throw gun: R2
+  Equip fists: X   Equip gun: Y   Equip grenades: B
 
 IN A MATCH
   Pause: Esc or Start   Toggle AI on P2: F1   Fullscreen: F11 / Alt+Enter
 
 TIPS
   Roll to spin your back shield into shots. Jump in mid-air for a kick.
-  Throw a gun: it explodes and knocks guns out of hands."""
+  Throw a gun: it explodes and knocks guns out of hands. Grenades blow up after 2.5 s; roll to throw them far."""
 
 var _backdrop: LevelPreview
 var _page_main: Control

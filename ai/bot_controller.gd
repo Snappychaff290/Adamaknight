@@ -149,9 +149,25 @@ func think(world: GameWorld, me: Player) -> PlayerInput:
 	# --- Weapons: fetch one if unarmed; switch away from or throw empty guns.
 	var def: WeaponDef = me.current_weapon()
 	if def == null:
+		if me.has_gun():
+			# Gun is holstered: get it back out.
+			return _finish(aim, move_x, held | PlayerInput.EQUIP_GUN)
+		var close: bool = dist < me.tuning.punch_reach + 8.0
+		if not me.throwables.is_empty() and not close:
+			# No gun but grenades: equip them and lob one when the target is in range.
+			if me.equipped != Player.Equip.THROWABLE:
+				held |= PlayerInput.EQUIP_THROWABLE
+			elif dist > 60.0 and dist < 190.0 and t - _weapon_action_tick > 50 \
+					and me.roll_phase == Player.RollPhase.NONE:
+				# Grenades only go far when thrown mid-roll: roll and throw on the same tick.
+				_weapon_action_tick = t
+				aim = (to_target + Vector2(0, -dist * 0.35)).normalized()
+				held |= PlayerInput.SHOOT | PlayerInput.ROLL
+		elif close and me.equipped != Player.Equip.FISTS:
+			held |= PlayerInput.EQUIP_FISTS  # too close for grenades: fists
 		# Unarmed: punch if the target is in reach (after a human-ish reaction delay),
 		# otherwise go fetch a gun.
-		if dist < me.tuning.punch_reach + 8.0:
+		if close and me.equipped == Player.Equip.FISTS:
 			if _punch_ready_tick < 0:
 				_punch_ready_tick = t + _rng.randi_range(punch_reaction_min, punch_reaction_max)
 			elif t >= _punch_ready_tick:
@@ -170,16 +186,9 @@ func think(world: GameWorld, me: Player) -> PlayerInput:
 	if me.weapon_is_empty():
 		if t - _weapon_action_tick > 20:
 			_weapon_action_tick = t
-			var has_loaded: bool = false
-			for slot: int in me.weapon_ids.size():
-				if me.weapon_ammo[slot] > 0 or me.weapon_clips[slot] > 0:
-					has_loaded = true
-			if has_loaded:
-				held |= PlayerInput.SWITCH
-			else:
-				# Lob the empty gun at the target (aim a bit high for the arc).
-				aim = (to_target + Vector2(0, -dist * 0.3)).normalized()
-				held |= PlayerInput.THROW
+			# Lob the empty gun at the target (aim a bit high for the arc).
+			aim = (to_target + Vector2(0, -dist * 0.3)).normalized()
+			held |= PlayerInput.THROW
 		return _finish(aim, move_x, held)
 	var has_los: bool = world.projectiles.raycast_world(me_pos, target.global_position).is_empty()
 	if def.charge_ticks > 0:

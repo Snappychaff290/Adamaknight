@@ -8,6 +8,9 @@ extends CharacterBody2D
 ## grabbing and throwing never cancel or block each other.
 enum Action { NONE, GRAB_ACTIVE, GRAB_WHIFF, HOLDING }
 enum RollPhase { NONE, ROLLING, RECOVERY }
+## What is in hand: the shoot button punches (FISTS), fires the gun (GUN) or throws a
+## grenade (THROWABLE). Chosen with the three equip buttons.
+enum Equip { FISTS, GUN, THROWABLE }
 
 const BODY_SIZE: Vector2 = Vector2(20, 32)
 ## Hand-drawn animations: one folder per animation, one PNG per frame (as Pixelorama
@@ -49,6 +52,8 @@ const SHIELD_OFFSET: float = 12.0
 const TURN_SKID_SPEED: float = 70.0
 ## Inventory slots: one gun at a time. Throw it to be able to pick up another.
 const MAX_WEAPONS: int = 1
+## Grenades carried at once (any mix of types), next to the one gun.
+const MAX_THROWABLES: int = 3
 ## Squash pose held while sliding (visual only).
 const SLIDE_POSE: Vector2 = Vector2(1.25, 0.65)
 ## Slight vertical stretch on the first DIVE_STRETCH_FRAMES frames of a dive (visual only).
@@ -110,6 +115,9 @@ var kick_active_left: int = 0
 var kick_hit_ids: Array[int] = []
 ## Inventory: parallel arrays, one entry per carried weapon.
 var weapon_ids: Array[int] = []
+## Carried grenades (Throwables ids), thrown first to last. At most MAX_THROWABLES.
+var throwables: Array[int] = []
+var equipped: Equip = Equip.FISTS
 ## Rounds left in each weapon's current clip.
 var weapon_ammo: Array[int] = []
 ## Spare clips left for each weapon.
@@ -654,14 +662,58 @@ func _update_action(input: PlayerInput, world: GameWorld, can_control: bool) -> 
 
 # ------------------------------------------------------------------ weapons
 
+## The gun in HAND (null when unarmed or when fists / throwables are equipped).
 func current_weapon() -> WeaponDef:
-	if weapon_ids.is_empty():
+	if not gun_out():
 		return null
 	return Weapons.get_def(weapon_ids[weapon_index])
 
 
 func current_weapon_id() -> int:
-	return -1 if weapon_ids.is_empty() else weapon_ids[weapon_index]
+	return weapon_ids[weapon_index] if gun_out() else -1
+
+
+## Carrying a gun at all (in hand or holstered).
+func has_gun() -> bool:
+	return not weapon_ids.is_empty()
+
+
+## The gun is carried AND equipped.
+func gun_out() -> bool:
+	return equipped == Equip.GUN and not weapon_ids.is_empty()
+
+
+## A grenade is in hand, ready to throw (-1 if not): the next one in `throwables`.
+func throwable_in_hand() -> int:
+	return throwables[0] if equipped == Equip.THROWABLE and not throwables.is_empty() else -1
+
+
+## Adds a grenade. Returns false when already carrying MAX_THROWABLES.
+func give_throwable(throwable_id: int) -> bool:
+	if not Throwables.valid(throwable_id) or throwables.size() >= MAX_THROWABLES:
+		return false
+	throwables.append(throwable_id)
+	return true
+
+
+## Equips what a button asked for (ignored if there's nothing of that kind to equip).
+func _equip(what: Equip) -> void:
+	if what == equipped:
+		return
+	if (what == Equip.GUN and weapon_ids.is_empty()) or (what == Equip.THROWABLE and throwables.is_empty()):
+		return
+	equipped = what
+	charge = 0
+	shoot_buffer_left = 0
+
+
+## Falls back when the equipped thing is gone: no gun -> fists; out of grenades -> the
+## gun if there is one, else fists.
+func _validate_equip() -> void:
+	if equipped == Equip.GUN and weapon_ids.is_empty():
+		equipped = Equip.FISTS
+	elif equipped == Equip.THROWABLE and throwables.is_empty():
+		equipped = Equip.GUN if not weapon_ids.is_empty() else Equip.FISTS
 
 
 ## Adds a weapon to the inventory (full clips unless `ammo`/`clips` are given, e.g. for
@@ -675,10 +727,16 @@ func give_weapon(weapon_id: int, ammo: int = -1, clips: int = -1) -> bool:
 	weapon_clips.append(maxi(def.clips - 1, 0) if clips < 0 else clips)
 	if weapon_ids.size() == 1:
 		weapon_index = 0
+	if equipped == Equip.FISTS:
+		equipped = Equip.GUN  # a picked-up gun goes straight into empty hands
 	return true
 
 
-func reset_loadout(ids: Array[int]) -> void:
+func reset_loadout(ids: Array[int], grenades: Array[int] = []) -> void:
+	throwables.clear()
+	for throwable_id: int in grenades:
+		give_throwable(throwable_id)
+	equipped = Equip.FISTS
 	weapon_ids.clear()
 	weapon_ammo.clear()
 	weapon_clips.clear()
@@ -689,9 +747,9 @@ func reset_loadout(ids: Array[int]) -> void:
 		give_weapon(weapon_id)
 
 
-## True when the current weapon has no rounds and no clips left (only good for throwing).
+## True when the gun in hand has no rounds and no clips left (only good for throwing).
 func weapon_is_empty() -> bool:
-	return not weapon_ids.is_empty() and weapon_ammo[weapon_index] <= 0 and weapon_clips[weapon_index] <= 0
+	return gun_out() and weapon_ammo[weapon_index] <= 0 and weapon_clips[weapon_index] <= 0
 
 
 func remove_current_weapon() -> void:
@@ -705,23 +763,47 @@ func remove_current_weapon() -> void:
 
 ## Switching, throwing, reloading, charging and firing the current weapon.
 func _update_weapon(input: PlayerInput, world: GameWorld, can_act: bool) -> void:
-	if weapon_ids.is_empty():
+	var before: Equip = equipped
+	if input.equip_fists_pressed:
+		_equip(Equip.FISTS)
+	elif input.equip_gun_pressed:
+		_equip(Equip.GUN)
+	elif input.equip_throwable_pressed:
+		_equip(Equip.THROWABLE)
+	if input.throw_pressed and not weapon_ids.is_empty():
+		# Throwing the gun is never blocked by rolling or grabbing, and works holstered too.
+		world.throw_weapon(self, weapon_ids[weapon_index])
+		remove_current_weapon()
+	_validate_equip()
+	if equipped != before:
+		world.weapon_switched.emit(player_id)
+
+	if equipped == Equip.FISTS:
 		charge = 0
-		# Empty hand: the shoot button punches.
+		# Fists: the shoot button punches.
 		if can_act and shoot_cooldown_left == 0 and shoot_buffer_left > 0:
 			shoot_buffer_left = 0
 			shoot_cooldown_left = tuning.punch_cooldown_ticks
 			world.punch(self)
 		return
-	if can_act and input.switch_pressed and weapon_ids.size() > 1:
-		weapon_index = (weapon_index + 1) % weapon_ids.size()
-		reload_left = 0
-		charge = 0
-		shoot_buffer_left = 0
-		world.weapon_switched.emit(player_id)
-	if input.throw_pressed:  # throwing is never blocked by rolling or grabbing
-		world.throw_weapon(self)
-		remove_current_weapon()
+	if equipped == Equip.THROWABLE:
+		# Grenade in hand: hold shoot to wind up (`charge`, up to throwable_charge_ticks),
+		# release to throw (the fuse starts then). A tap throws uncharged.
+		if not can_act or shoot_cooldown_left > 0:
+			if not input.shoot_held:
+				charge = 0
+			return
+		if input.shoot_held:
+			charge = mini(charge + 1, tuning.throwable_charge_ticks)
+			return
+		if charge > 0 or shoot_buffer_left > 0:
+			var wind_up: float = float(charge) / float(maxi(tuning.throwable_charge_ticks, 1))
+			charge = 0
+			shoot_buffer_left = 0
+			shoot_cooldown_left = tuning.throwable_cooldown_ticks
+			world.throw_grenade(self, throwables[0], wind_up)
+			throwables.remove_at(0)
+			_validate_equip()
 		return
 
 	var def: WeaponDef = current_weapon()
@@ -1316,7 +1398,15 @@ func _draw_overlay() -> void:
 		_overlay.draw_line(foot * 0.3, foot, color.lerp(Color.WHITE, 0.5), 3.0)
 		_overlay.draw_arc(foot, tuning.air_kick_radius, 0.0, TAU, 16, Color(1, 1, 1, 0.25), 1.0)
 	var def: WeaponDef = current_weapon()
-	if def == null and (_arm == null or not _arm.visible):
+	var grenade: int = throwable_in_hand()
+	if grenade >= 0:
+		# Grenade in hand, held out along the aim; pulled back while winding up.
+		var wind_up: float = float(charge) / float(maxi(tuning.throwable_charge_ticks, 1))
+		Throwables.draw(_overlay, grenade, (aim * lerpf(9.0, 4.0, wind_up)).round(), aim.angle())
+		if charge > 0:
+			_overlay.draw_arc(Vector2.ZERO, 12.0, aim.angle() - PI * 0.5 * wind_up, aim.angle() + PI * 0.5 * wind_up,
+				10, Color(1, 1, 1, 0.5 + 0.4 * wind_up), 1.0)
+	elif def == null and (_arm == null or not _arm.visible):
 		# Empty hand without a drawn arm: a fist that shoots out along the aim when punching.
 		var fist: Vector2 = (aim * lerpf(6.0, tuning.punch_reach, _punch_anim)).round()
 		if _punch_anim > 0.0:
