@@ -6,12 +6,15 @@ extends RefCounted
 const PELLET: int = 0
 const LASER: int = 1
 const BEAM: int = 2
-const COUNT: int = 3
+## Heavy orb: slow, big, physical, catchable, huge knockback. Deadly when punched back.
+const ORB: int = 3
+const COUNT: int = 4
 
 const DEFS := [
 	preload("res://weapons/pellet_gun.tres"),
 	preload("res://weapons/laser_gun.tres"),
 	preload("res://weapons/beam_gun.tres"),
+	preload("res://weapons/orb_gun.tres"),
 ]
 
 
@@ -25,7 +28,8 @@ static func get_def(weapon_id: int) -> WeaponDef:
 ## has its own silhouette:
 ## - pellet gun: short and stubby with a drum magazine underneath;
 ## - laser gun: medium barrel with a bright emitter tip and a fin on top;
-## - beam gun: long twin rails with a gap between them.
+## - beam gun: long twin rails with a gap between them;
+## - orb gun: short fat barrel with a wide round mouth.
 static func draw_gun(canvas: CanvasItem, weapon_id: int, from: Vector2, dir: Vector2, alpha: float = 1.0) -> void:
 	var def: WeaponDef = get_def(weapon_id)
 	if def == null:
@@ -56,5 +60,12 @@ static func draw_gun(canvas: CanvasItem, weapon_id: int, from: Vector2, dir: Vec
 			canvas.draw_line(from - offset, tip - offset, body, 1.0)
 			canvas.draw_line(from + offset, tip + offset, body, 1.0)
 			canvas.draw_line(tip - offset, tip + offset, Color(1, 1, 1, alpha), 1.0)
+		ORB:
+			# Short fat barrel ending in a wide round mouth.
+			canvas.draw_line(from, tip, dark, 5.0)
+			canvas.draw_line(from, tip, body, 3.0)
+			canvas.draw_circle(tip, 3.5, dark)
+			canvas.draw_circle(tip, 2.5, body)
+			canvas.draw_circle(tip, 1.0, dark)
 		_:
 			canvas.draw_line(from, tip, body, 2.0)

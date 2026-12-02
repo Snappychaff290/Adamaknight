@@ -16,7 +16,7 @@ extends Node2D
 @export var shake_block: float = 0.2
 @export var shake_death: float = 0.4
 ## Brief zoom-in when a shield reflects a projectile. 0 = off.
-@export var zoom_block: float = 0.06
+@export var zoom_block: float = 0.0
 
 @export_group("Flash")
 ## Seconds the victim stays fully white (about 2 frames)...
@@ -58,6 +58,8 @@ func setup(game_world: GameWorld, shake_camera: ShakeCamera) -> void:
 	world.weapon_exploded.connect(_on_weapon_exploded)
 	world.weapon_picked_up.connect(_on_weapon_picked_up)
 	world.player_disarmed.connect(_on_player_disarmed)
+	world.player_staggered.connect(_on_player_staggered)
+	world.chain_hit.connect(_on_chain_hit)
 	world.weapon_switched.connect(_on_weapon_switched)
 	world.weapon_reload_started.connect(_on_weapon_reload_started)
 	world.weapon_dry_fired.connect(_on_weapon_dry_fired)
@@ -105,6 +107,10 @@ func _on_fired(pos: Vector2, dir: Vector2, owner_id: int, weapon_id: int) -> voi
 			debris.add_casing(pos - dir * 6.0, eject)
 			_kick(-dir, kick_fire * 0.5)
 			sfx.play("pellet", _rng.randf_range(0.92, 1.08))
+		Weapons.ORB:
+			RingPop.spawn(self, pos, Color(1, 0.8, 0.35), 4.0, 14.0, 0.18)
+			_kick(-dir, kick_fire * 2.5)
+			sfx.play("land", 0.6)
 		Weapons.BEAM:
 			RingPop.spawn(self, pos, Color.WHITE, 3.0, 18.0, 0.15)
 			_kick(-dir, kick_fire * 3.0)
@@ -180,6 +186,26 @@ func _on_weapon_picked_up(player_id: int, pos: Vector2, weapon_id: int) -> void:
 	sfx.play("pickup")
 
 
+func _on_player_staggered(player_id: int, pos: Vector2) -> void:
+	DamageNumber.spawn(self, pos + Vector2(0, -10), "STAGGER", Color(1, 0.9, 0.3), 8, 1.0)
+	RingPop.spawn(self, pos, Color(1, 0.9, 0.3), 4.0, 20.0, 0.25)
+	_flash_player(player_id, 1.0, flash_hold * 2.0)
+	sfx.play("dry", 0.5)
+
+
+## Reflect-chain payoff hit: the biggest impact in the game short of a kill.
+func _on_chain_hit(pos: Vector2, chain: int) -> void:
+	var gold := Color(1.0, 0.85, 0.3)
+	RingPop.spawn(self, pos, Color.WHITE, 4.0, 40.0, 0.25)
+	RingPop.spawn(self, pos, gold, 3.0, 28.0, 0.35)
+	Sparks.burst(self, pos, Vector2.UP, gold, 30, 180.0, 260.0, 0.5)
+	_light_flash(pos, gold, 4.0, 1.8, 0.3)
+	DamageNumber.spawn(self, pos + Vector2(0, -16), "x%d CHAIN!" % chain, gold, 10, 1.1)
+	if camera != null:
+		camera.add_trauma(0.45)
+	sfx.play("reflect", 0.8)
+
+
 func _on_player_disarmed(_player_id: int, pos: Vector2) -> void:
 	RingPop.spawn(self, pos, Color(1, 1, 1, 0.9), 3.0, 16.0, 0.15)
 	Sparks.burst(self, pos, Vector2.UP, Color(0.9, 0.9, 0.95), 6, 90.0, 120.0, 0.25)
@@ -244,7 +270,8 @@ func _on_hit_wall(pos: Vector2, normal: Vector2) -> void:
 
 # ------------------------------------------------------------------ players
 
-func _on_player_hit(player_id: int, pos: Vector2, dir: Vector2, _damage: int) -> void:
+func _on_player_hit(player_id: int, pos: Vector2, dir: Vector2, damage: int) -> void:
+	DamageNumber.spawn(self, pos, str(damage), Color(1, 0.95, 0.8) if damage < 30 else Color(1, 0.6, 0.3), 8 if damage < 30 else 10)
 	# Sparks fly on along the shot direction, away from the impact.
 	Sparks.burst(self, pos, dir, Palette.player_color(player_id), 14, 45.0, 220.0)
 	Sparks.burst(self, pos, dir, Color.WHITE, 6, 20.0, 280.0, 0.2)

@@ -42,15 +42,30 @@ signal player_landed(player_id: int, feet_pos: Vector2, fall_speed: float)
 ## Player reversed direction on the ground at speed (`dir` = new direction).
 signal player_turned(player_id: int, feet_pos: Vector2, dir: int)
 signal match_won(player_id: int)
+## `killer_id` is -1 for environmental deaths.
+signal player_killed(victim_id: int, killer_id: int)
+## A shot hit the player who originally fired it after being reflected: long hitstun.
+signal player_staggered(player_id: int, pos: Vector2)
+## A shot with a long reflect chain hit someone.
+signal chain_hit(pos: Vector2, chain: int)
+## The match is over and the world has stopped: show results.
+signal match_finished(winner_id: int)
 
 ## Seed for the gameplay RNG (shot spread etc.). Same seed + same inputs = same match.
 @export var rng_seed: int = 1337
 ## When false, nothing advances unless step() is called manually (tests, rollback).
 @export var auto_sample_input: bool = true
-## First player to this many kills wins the match (0 = endless). After a win the scores
-## reset once match_reset_ticks have passed.
+## First player to this many kills wins the match (0 = endless). After the winning kill
+## the game keeps running for results_delay_ticks (the winning-blow slow-mo), then stops
+## and match_finished is emitted (results screen).
 @export var kills_to_win: int = 5
-@export var match_reset_ticks: int = 240
+@export var results_delay_ticks: int = 75
+## Normal game speed (1 = real time). Slow motion is relative to this.
+@export var normal_time_scale: float = 0.8
+## Ordinary-hit freezes can't happen more often than once per this many ticks.
+@export var minor_hitstop_cooldown_ticks: int = 20
+## Ticks of "3, 2, 1, GO" (players can't act) when begin_countdown() is called.
+@export var countdown_ticks: int = 150
 ## Weapons every player spawns (and respawns) with: see Weapons for ids.
 @export var start_weapons: Array[int] = [Weapons.PELLET]
 ## Players below this y die (fell out of the level).
@@ -61,7 +76,18 @@ var tick: int = 0
 var hitstop_ticks: int = 0
 ## Winner of the match that just ended (-1 while a match is in progress).
 var match_winner: int = -1
-var match_reset_left: int = 0
+var results_delay_left: int = 0
+## True once the match is over: step() does nothing.
+var frozen: bool = false
+## Ticks left in the start countdown (players can't act).
+var countdown_left: int = 0
+var _last_minor_hitstop_tick: int = -1000
+
+# --- Match stats (per player, for the results screen; never affect gameplay) ---
+var stat_kills: Array[int] = []
+var stat_deaths: Array[int] = []
+var stat_damage: Array[int] = []
+var stat_best_chain: Array[int] = []
 var players: Array[Player] = []
 var scores: Array[int] = []
 var rng := RandomNumberGenerator.new()
@@ -100,6 +126,8 @@ func _init() -> void:
 
 func _ready() -> void:
 	rng.seed = rng_seed
+	time_scale = normal_time_scale
+	player_hit.connect(_record_damage)
 	add_child(pickups)
 	add_child(projectiles)
 
@@ -107,6 +135,10 @@ func _ready() -> void:
 func add_player(p: Player) -> void:
 	players.append(p)
 	scores.append(0)
+	stat_kills.append(0)
+	stat_deaths.append(0)
+	stat_damage.append(0)
+	stat_best_chain.append(0)
 	_carried.append(PlayerInput.new())
 	add_child(p)
 	p.reset_loadout(start_weapons)
@@ -198,19 +230,29 @@ func step(inputs: Array[PlayerInput]) -> void:
 	for p: Player in players:
 		p.begin_tick()
 	projectiles.store_render_prev()
+	if frozen:
+		return
 	if hitstop_ticks > 0:
 		hitstop_ticks -= 1
 		_carry_presses(inputs)
 		return
 	tick += 1
 	if match_winner >= 0:
-		match_reset_left -= 1
-		if match_reset_left <= 0:
-			match_winner = -1
-			for i: int in scores.size():
-				scores[i] = 0
+		results_delay_left -= 1
+		if results_delay_left <= 0:
+			frozen = true
+			match_finished.emit(match_winner)
+			return
+	var counting_down: bool = countdown_left > 0
+	if counting_down:
+		countdown_left -= 1
 	for i: int in players.size():
 		var inp: PlayerInput = inputs[i].copy() if i < inputs.size() else PlayerInput.new()
+		if counting_down:
+			# Countdown: players can't act yet (they keep their aim and can still fall).
+			var aim: Vector2 = players[i].aim
+			inp = PlayerInput.new()
+			inp.aim = aim
 		inp.merge_presses_from(_carried[i])
 		_carried[i].clear_presses()
 		players[i].simulate(inp, self)
@@ -221,7 +263,16 @@ func step(inputs: Array[PlayerInput]) -> void:
 			kill_player(p)
 
 
-func add_hitstop(ticks: int) -> void:
+## `minor` freezes (ordinary hits) are skipped if another minor freeze happened in the
+## last minor_hitstop_cooldown_ticks, so rapid-fire hits don't chain into constant
+## stutter that reads as lag. Big moments (kills, reflects, explosions) always freeze.
+func add_hitstop(ticks: int, minor: bool = false) -> void:
+	if ticks <= 0:
+		return
+	if minor:
+		if tick - _last_minor_hitstop_tick < minor_hitstop_cooldown_ticks:
+			return
+		_last_minor_hitstop_tick = tick
 	hitstop_ticks = maxi(hitstop_ticks, ticks)
 
 
@@ -262,7 +313,10 @@ func punch(p: Player) -> void:
 			continue
 		hit_player = true
 		var lethal: bool = other.take_hit(p.tuning.punch_damage, dir, p.player_id, p.tuning.punch_knockback_mult)
-		add_hitstop(projectiles.kill_hitstop_ticks if lethal else projectiles.hit_hitstop_ticks)
+		if lethal:
+			add_hitstop(projectiles.kill_hitstop_ticks)
+		else:
+			add_hitstop(projectiles.hit_hitstop_ticks, true)
 		player_hit.emit(other.player_id, other.global_position, dir, p.tuning.punch_damage)
 		if lethal:
 			kill_player(other)
@@ -304,14 +358,39 @@ func kill_player(p: Player) -> void:
 		for other: Player in players:
 			if other != p:
 				scores[other.player_id] += 1
+	stat_deaths[p.player_id] += 1
+	var killer: int = scorer if scorer >= 0 and scorer != p.player_id and scorer < players.size() else -1
+	if killer >= 0:
+		stat_kills[killer] += 1
 	player_died.emit(p.player_id, death_pos)
+	player_killed.emit(p.player_id, killer)
 	if kills_to_win > 0 and match_winner < 0:
 		for i: int in scores.size():
 			if scores[i] >= kills_to_win:
 				match_winner = i
-				match_reset_left = match_reset_ticks
+				results_delay_left = results_delay_ticks
 				match_won.emit(i)
 				break
+
+
+## Starts the "3, 2, 1, GO" countdown (players can't act until it ends).
+func begin_countdown() -> void:
+	countdown_left = countdown_ticks
+
+
+## Records `player_id` taking part in a reflect chain of length `chain` (stats only).
+func record_chain(player_id: int, chain: int) -> void:
+	if player_id >= 0 and player_id < stat_best_chain.size():
+		stat_best_chain[player_id] = maxi(stat_best_chain[player_id], chain)
+
+
+func _record_damage(victim_id: int, _pos: Vector2, _dir: Vector2, damage: int) -> void:
+	var victim: Player = get_player(victim_id)
+	if victim == null:
+		return
+	var attacker: int = victim.last_attacker_id
+	if attacker >= 0 and attacker != victim_id and attacker < stat_damage.size():
+		stat_damage[attacker] += damage
 
 
 ## Respawns at the spawn point farthest from the nearest living opponent.

@@ -87,7 +87,16 @@ func _ready() -> void:
 	hud.pixel_view = view
 	add_child(hud)
 
+	var results := ResultsScreen.new()
+	results.setup(world)
+	add_child(results)
+
 	add_child(PauseMenu.new())
+
+	var debug := DebugOverlay.new()
+	debug.setup(world)
+	add_child(debug)
+	world.begin_countdown()
 
 
 ## Debug keys. F1: toggle AI control of the second player.

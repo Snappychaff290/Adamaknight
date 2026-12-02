@@ -33,8 +33,10 @@ func _init() -> void:
 
 func _process(_delta: float) -> void:
 	var z: float = camera.view_zoom() if camera != null else 1.0
-	var w: int = maxi(roundi(BASE.x / z), 1)
-	var h: int = maxi(roundi(BASE.y / z), 1)
+	# Resize in 8 px steps: reallocating the render target every frame while the camera
+	# eases its zoom causes hitches.
+	var w: int = maxi(snappedi(roundi(BASE.x / z), 8), 8)
+	var h: int = maxi(roundi(w * BASE.y / BASE.x), 1)
 	if viewport.size != Vector2i(w, h):
 		viewport.size = Vector2i(w, h)
 		size = Vector2(w, h)

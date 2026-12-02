@@ -210,7 +210,7 @@ extends Resource
 ## Reflected speed multiplier.
 @export var shield_reflect_speed_mult: float = 1.25
 ## Gameplay freeze when the shield reflects a projectile.
-@export var shield_hitstop_ticks: int = 8
+@export var shield_hitstop_ticks: int = 2
 
 @export_group("Grab")
 ## Ticks the catch check stays active after pressing grab (1 = instantaneous).

@@ -53,6 +53,8 @@ var hitstun_left: int = 0
 var invuln_left: int = 0
 var respawn_left: int = 0
 var last_attacker_id: int = -1
+## Staggered by their own reflected shot (long hitstun); cleared when hitstun ends.
+var staggered: bool = false
 ## Input buffers (ticks left) so early presses come out as soon as possible.
 var roll_buffer_left: int = 0
 var grab_buffer_left: int = 0
@@ -242,7 +244,10 @@ func _update_kick(world: GameWorld) -> void:
 		if dir.length_squared() < 0.0001:
 			dir = Vector2(facing, 0)
 		var lethal: bool = other.take_hit(tuning.air_kick_damage, dir, player_id, tuning.air_kick_knockback_mult)
-		world.add_hitstop(world.projectiles.kill_hitstop_ticks if lethal else world.projectiles.hit_hitstop_ticks)
+		if lethal:
+			world.add_hitstop(world.projectiles.kill_hitstop_ticks)
+		else:
+			world.add_hitstop(world.projectiles.hit_hitstop_ticks, true)
 		world.player_hit.emit(other.player_id, other.global_position, dir, tuning.air_kick_damage)
 		if lethal:
 			world.kill_player(other)
@@ -319,6 +324,8 @@ func _tick_timers() -> void:
 	shoot_cooldown_left = maxi(shoot_cooldown_left - 1, 0)
 	roll_cooldown_left = maxi(roll_cooldown_left - 1, 0)
 	hitstun_left = maxi(hitstun_left - 1, 0)
+	if hitstun_left == 0:
+		staggered = false
 	invuln_left = maxi(invuln_left - 1, 0)
 
 
@@ -735,7 +742,8 @@ func _set_action(new_action: Action, ticks: int) -> void:
 ## Roll ticks advanced per sim tick. In slow motion the roll only partly slows:
 ## its real-time speed is lerp(time_scale, 1, roll_slowmo_resistance).
 func _roll_rate(world: GameWorld) -> float:
-	var s: float = clampf(world.time_scale, 0.01, 1.0)
+	# Relative to normal speed, so the default 0.9x pace doesn't count as slow motion.
+	var s: float = clampf(world.time_scale / maxf(world.normal_time_scale, 0.01), 0.01, 1.0)
 	return lerpf(s, 1.0, tuning.roll_slowmo_resistance) / s
 
 
@@ -830,6 +838,7 @@ func take_hit(damage: int, dir: Vector2, attacker_id: int, knockback_mult: float
 	hitstun_left = tuning.hitstun_ticks
 	charge = 0
 	invuln_left = maxi(invuln_left, tuning.hit_invuln_ticks)
+	staggered = false
 	kick_active_left = 0
 	run_build = 0
 	roll_buffer_left = 0
@@ -880,6 +889,7 @@ func respawn(at: Vector2) -> void:
 	wall_bounce_left = 0
 	air_kicks_left = 0
 	kick_active_left = 0
+	staggered = false
 	run_build = 0
 	roll_buffer_left = 0
 	grab_buffer_left = 0
@@ -987,6 +997,17 @@ func _process(delta: float) -> void:
 
 
 func _draw_overlay() -> void:
+	# Player marker above the head: a small triangle + "P1".."P4" in the player's color.
+	var marker := Vector2(0, -BODY_SIZE.y * 0.5 - 5.0)
+	_overlay.draw_colored_polygon(PackedVector2Array([marker + Vector2(0, 2), marker + Vector2(-2, -1), marker + Vector2(2, -1)]), color)
+	_overlay.draw_string(ThemeDB.fallback_font, marker + Vector2(-7, -3), Palette.player_label(player_id),
+		HORIZONTAL_ALIGNMENT_CENTER, 14.0, 7, color)
+	if staggered:
+		# Dizzy stars circling the head.
+		var spin: float = Engine.get_process_frames() * 0.15
+		for k: int in 3:
+			var star: Vector2 = Vector2(0, -BODY_SIZE.y * 0.5 - 2.0) + Vector2(7, 0).rotated(spin + k * TAU / 3.0) * Vector2(1, 0.4)
+			_overlay.draw_rect(Rect2(star.round() - Vector2.ONE, Vector2(2, 2)), Color(1, 0.9, 0.3))
 	if kick_active_left > 0:
 		# Kicking leg, pointing wherever the feet point (rotates with a roll).
 		var foot: Vector2 = kick_center() - global_position

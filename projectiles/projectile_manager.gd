@@ -12,13 +12,25 @@ extends Node2D
 @export var max_speed: float = 1000.0
 ## Gameplay freeze on a normal hit. Hitstop scales with importance: a normal hit is
 ## short, a kill (kill_hitstop_ticks) and a shield reflect (PlayerTuning) are long.
+## Normal-hit freezes are rate-limited (GameWorld.minor_hitstop_cooldown_ticks).
 @export var hit_hitstop_ticks: int = 3
+## Hits weaker than light_hit_damage (pellets) only freeze for light_hit_hitstop_ticks.
+@export var light_hit_damage: int = 15
+@export var light_hit_hitstop_ticks: int = 1
 ## Gameplay freeze on a killing hit.
 @export var kill_hitstop_ticks: int = 10
 ## Reflect chain: damage multiplier applied each time a shield reflects a projectile
 ## (speed also goes up by PlayerTuning.shield_reflect_speed_mult). The chain length is
 ## shown on the bullet.
 @export var deflect_damage_mult: float = 1.25
+
+@export_group("Reflect chains")
+## After this many reflects in a row a shot is "hot": new look, and its hit gets a big
+## freeze (chain_hit_hitstop_ticks) and a big impact.
+@export var chain_payoff_reflects: int = 3
+@export var chain_hit_hitstop_ticks: int = 8
+## Getting hit by your OWN shot after it was reflected staggers you: hitstun x this.
+@export var stagger_hitstun_mult: float = 2.5
 
 @export_group("Physical shots")
 ## Fraction of the deflector's velocity added to a physical shot when it is reflected by a
@@ -28,7 +40,7 @@ extends Node2D
 @export var punch_reflect_speed_mult: float = 1.25
 @export var punch_min_speed: float = 320.0
 ## Gameplay freeze when a punch sends a shot back.
-@export var punch_reflect_hitstop_ticks: int = 3
+@export var punch_reflect_hitstop_ticks: int = 2
 ## Inherited velocity can't slow a shot below this fraction of its own speed.
 @export var inherit_min_speed_mult: float = 0.5
 ## Physical damage scales with speed: damage x (speed / normal firing speed), clamped to
@@ -68,6 +80,8 @@ extends Node2D
 ## A beam caught by a roll shield, being thrown back out as a sweeping ray.
 class BeamSweep:
 	var player_id: int = -1
+	## Who fired the beam (hitting them with their own reflected beam staggers).
+	var original_owner_id: int = -1
 	var weapon_id: int = -1
 	var damage: int = 0
 	var ticks_left: int = 0
@@ -91,6 +105,8 @@ func spawn(owner_id: int, pos: Vector2, vel: Vector2, damage: int) -> Projectile
 	p.velocity = vel.limit_length(max_speed)
 	p.damage = damage
 	p.radius = projectile_radius
+	p.original_owner_id = owner_id
+	_roll_slowmo(p)
 	projectiles.append(p)
 	add_child(p)
 	return p
@@ -105,6 +121,7 @@ func spawn_from_weapon(weapon_id: int, owner_id: int, pos: Vector2, dir: Vector2
 	_next_id += 1
 	p.owner_id = owner_id
 	p.weapon_id = weapon_id
+	p.original_owner_id = owner_id
 	p.position = pos
 	p.render_prev = pos
 	p.shot_class = def.shot_class
@@ -119,6 +136,7 @@ func spawn_from_weapon(weapon_id: int, owner_id: int, pos: Vector2, dir: Vector2
 	p.lifetime_ticks = def.lifetime_ticks
 	p.beam_length = def.beam_length
 	p.glow = def.glow
+	_roll_slowmo(p)
 	projectiles.append(p)
 	add_child(p)
 	return p
@@ -139,9 +157,22 @@ func spawn_thrown_weapon(weapon_id: int, owner_id: int, pos: Vector2, throw_velo
 	p.gravity = weapon_throw_gravity
 	p.catchable = false
 	p.slowmo_factor = weapon_slowmo_factor
+	_roll_slowmo(p)
 	projectiles.append(p)
 	add_child(p)
 	return p
+
+
+## With more than two players not every projectile slows time: each one gets a chance
+## when it is created (2 players: always, 3: 2/3, 4: 1/3). Uses the seeded RNG, so it is
+## deterministic. A projectile that loses the roll never triggers slow motion.
+func slowmo_chance() -> float:
+	return clampf((5.0 - world.players.size()) / 3.0, 0.0, 1.0)
+
+
+func _roll_slowmo(p: Projectile) -> void:
+	if world.rng.randf() >= slowmo_chance():
+		p.slowmo_factor = 0.0
 
 
 func store_render_prev() -> void:
@@ -267,7 +298,7 @@ func fire_beam(weapon_id: int, owner_id: int, from: Vector2, dir: Vector2, playe
 		if hit_t < 0.0:
 			continue
 		var lethal: bool = pl.take_hit(damage, dir, owner_id, def.knockback_mult)
-		world.add_hitstop(kill_hitstop_ticks if lethal else hit_hitstop_ticks)
+		_hit_freeze(lethal, damage)
 		world.player_hit.emit(pl.player_id, from.lerp(end, hit_t), dir, damage)
 		if lethal:
 			world.kill_player(pl)
@@ -281,6 +312,7 @@ func fire_beam(weapon_id: int, owner_id: int, from: Vector2, dir: Vector2, playe
 		sweep.weapon_id = weapon_id
 		sweep.damage = maxi(roundi(damage * beam_sweep_damage_mult), 1)
 		sweep.ticks_left = beam_sweep_ticks
+		sweep.original_owner_id = owner_id
 		sweeps.append(sweep)
 		world.add_hitstop(reflector.tuning.shield_hitstop_ticks)
 		world.projectile_blocked.emit(end, reflector.shield_normal(), reflector.player_id)
@@ -314,8 +346,10 @@ func _tick_sweeps(players: Array[Player]) -> void:
 				continue
 			sweep.hit_ids.append(other.player_id)
 			var lethal: bool = other.take_hit(sweep.damage, dir, pl.player_id, def.knockback_mult * 0.5)
-			world.add_hitstop(kill_hitstop_ticks if lethal else hit_hitstop_ticks)
+			_hit_freeze(lethal, sweep.damage)
 			world.player_hit.emit(other.player_id, from.lerp(to, hit_t), dir, sweep.damage)
+			if not lethal and other.player_id == sweep.original_owner_id:
+				_stagger(other, from.lerp(to, hit_t))
 			if lethal:
 				world.kill_player(other)
 		world.beam_swept.emit(from, to, pl.player_id)
@@ -344,31 +378,27 @@ func _explode(p: Projectile, pos: Vector2, players: Array[Player]) -> void:
 
 
 ## Bounces `p` off `pl`'s back shield toward whoever fired it; `pl` becomes the owner.
-## How it bounces depends on the bullet class:
-## - PHYSICAL: mirrored around the shield's face, plus the deflector's own velocity.
-## - ENERGY: sent straight back toward whoever fired it.
+## Every shot (physical or energy) is sent straight back toward whoever fired it.
+## Physical shots also inherit the deflector's velocity along that direction.
 func _shield_reflect(p: Projectile, pl: Player, contact: Vector2) -> void:
 	var speed: float = p.velocity.length() * pl.tuning.shield_reflect_speed_mult
-	if p.shot_class == WeaponDef.ShotClass.PHYSICAL:
-		var n: Vector2 = pl.shield_normal()
-		var v: Vector2 = p.velocity
-		# Mirror off the shield face; if it somehow isn't moving into it, push it out.
-		var out: Vector2 = (v.bounce(n) if v.dot(n) < 0.0 else n).normalized()
-		p.velocity = out * inherited_speed(speed, out, pl.velocity, deflector_inherit_velocity)
+	var shooter: Player = world.get_player(p.owner_id)
+	var dir: Vector2
+	if shooter != null and shooter.alive:
+		dir = (shooter.global_position - contact).normalized()
 	else:
-		var shooter: Player = world.get_player(p.owner_id)
-		var dir: Vector2
-		if shooter != null and shooter.alive:
-			dir = (shooter.global_position - contact).normalized()
-		else:
-			dir = -p.velocity.normalized()
-		if dir.length_squared() < 0.0001:
-			dir = Vector2(-pl.facing, 0)
+		dir = -p.velocity.normalized()
+	if dir.length_squared() < 0.0001:
+		dir = Vector2(-pl.facing, 0)
+	if p.shot_class == WeaponDef.ShotClass.PHYSICAL:
+		p.velocity = dir * inherited_speed(speed, dir, pl.velocity, deflector_inherit_velocity)
+	else:
 		p.velocity = dir * minf(speed, max_speed)
 	var dir_out: Vector2 = p.velocity.normalized()
 	p.owner_id = pl.player_id
 	p.state = Projectile.State.DEFLECTED
 	p.deflect_count += 1
+	_after_reflect(p, pl.player_id)
 	p.damage = roundi(p.damage * deflect_damage_mult)
 	p.age_ticks = 0
 	p.hit_ids.clear()
@@ -394,6 +424,7 @@ func punch_reflect(pl: Player, from: Vector2, to: Vector2, dir: Vector2) -> int:
 		p.owner_id = pl.player_id
 		p.state = Projectile.State.DEFLECTED
 		p.deflect_count += 1
+		_after_reflect(p, pl.player_id)
 		p.damage = roundi(p.damage * deflect_damage_mult)
 		p.age_ticks = 0
 		p.hit_ids.clear()
@@ -442,10 +473,41 @@ func _hit(p: Projectile, pl: Player) -> void:
 		p.hit_ids.append(pl.player_id)  # keeps flying; each player is hit once
 	else:
 		p.alive = false
-	world.add_hitstop(kill_hitstop_ticks if lethal else hit_hitstop_ticks)
+	if p.chain_hot:
+		world.add_hitstop(maxi(chain_hit_hitstop_ticks, kill_hitstop_ticks if lethal else 0))
+		world.chain_hit.emit(p.position, p.deflect_count + 1)
+	else:
+		_hit_freeze(lethal, damage)
 	world.player_hit.emit(pl.player_id, p.position, dir, damage)
+	if not lethal and p.deflect_count > 0 and p.original_owner_id == pl.player_id:
+		_stagger(pl, p.position)  # hit by your own shot after it was reflected
 	if lethal:
 		world.kill_player(pl)
+
+
+## Freeze for a hit: kills always freeze long; ordinary hits are short (light hits even
+## shorter) and rate-limited so rapid fire doesn't stutter.
+func _hit_freeze(lethal: bool, damage: int) -> void:
+	if lethal:
+		world.add_hitstop(kill_hitstop_ticks)
+	elif damage < light_hit_damage:
+		world.add_hitstop(light_hit_hitstop_ticks, true)
+	else:
+		world.add_hitstop(hit_hitstop_ticks, true)
+
+
+## Long hitstun for being hit by your own reflected shot.
+func _stagger(pl: Player, pos: Vector2) -> void:
+	pl.hitstun_left = roundi(pl.tuning.hitstun_ticks * stagger_hitstun_mult)
+	pl.staggered = true
+	world.player_staggered.emit(pl.player_id, pos)
+
+
+## Bookkeeping after any reflect: chain payoff flag + stats.
+func _after_reflect(p: Projectile, reflector_id: int) -> void:
+	if p.deflect_count >= chain_payoff_reflects:
+		p.chain_hot = true
+	world.record_chain(reflector_id, p.deflect_count + 1)
 
 
 ## Throws the projectile `pl` is holding toward its aim, with ownership set to `pl`.

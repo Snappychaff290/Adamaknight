@@ -12,6 +12,8 @@ const SLOWMO_CIRCLE_MAX_MULT: float = 5.0
 # --- Simulation state ---
 var id: int = 0
 var owner_id: int = -1
+## Who fired it originally (ownership changes on reflects; this doesn't).
+var original_owner_id: int = -1
 var kind: Kind = Kind.BULLET
 ## Weapon that fired it (or, for a thrown weapon, the weapon itself). -1 = none.
 var weapon_id: int = -1
@@ -37,6 +39,8 @@ var caught_speed: float = 0.0
 var age_ticks: int = 0
 ## Reflect chain length: each shield reflect adds speed and damage.
 var deflect_count: int = 0
+## Set once the reflect chain is long enough for the payoff (new look, big hit).
+var chain_hot: bool = false
 var alive: bool = true
 ## How strongly this projectile triggers slow motion (1 = bullet, 0.5 = thrown weapon).
 var slowmo_factor: float = 1.0
@@ -81,7 +85,7 @@ func refresh_visual() -> void:
 func apply_render_interpolation(alpha: float) -> void:
 	if _visual != null:
 		_visual.position = (render_prev - position) * (1.0 - alpha)
-		if kind == Kind.THROWN_WEAPON or gravity != 0.0:
+		if kind == Kind.THROWN_WEAPON or gravity != 0.0 or chain_hot:
 			_visual.queue_redraw()  # spinning gun / curving trail
 
 
@@ -131,6 +135,12 @@ func _draw_visual() -> void:
 		_visual.draw_circle(Vector2.ZERO, maxf(radius - 1.5, 1.0), Color(1, 1, 0.95))
 	if deflected:
 		_visual.draw_arc(Vector2.ZERO, radius + 2.5, 0.0, TAU, 12, Color(1, 1, 1, 0.8), 1.0)
+	if chain_hot:
+		# Reflect-chain payoff look: a flickering gold double ring.
+		var gold := Color(1.0, 0.85, 0.3)
+		var pulse: float = 1.0 if age_ticks % 6 < 3 else 0.6
+		_visual.draw_arc(Vector2.ZERO, radius + 4.0, 0.0, TAU, 16, Color(gold, pulse), 2.0)
+		_visual.draw_arc(Vector2.ZERO, radius + 7.0, 0.0, TAU, 16, Color(gold, 0.4 * pulse), 1.0)
 	# Reflect chain counter.
 	if deflect_count >= 1:
 		_visual.draw_string(ThemeDB.fallback_font, Vector2(radius + 3.0, -radius - 2.0), "x%d" % (deflect_count + 1),

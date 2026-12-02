@@ -54,7 +54,8 @@ func _on_match_won(_player_id: int) -> void:
 
 func _process(delta: float) -> void:
 	var real_dt: float = delta
-	var target: float = 1.0
+	var normal: float = _normal()
+	var target: float = normal
 	if world != null:
 		target = _target_scale()
 
@@ -66,7 +67,7 @@ func _process(delta: float) -> void:
 		_heavy_time = 0.0
 		_exhausted = false
 	if _exhausted:
-		target = 1.0
+		target = normal
 	if world != null and _anyone_holding():
 		target = minf(target, catch_scale)
 	if _killcam_left > 0.0 and world != null:
@@ -79,17 +80,17 @@ func _process(delta: float) -> void:
 	var current: float = world.time_scale
 	var rate: float = slow_in_rate if target < current else speed_up_rate
 	current = lerpf(current, target, 1.0 - exp(-rate * real_dt))
-	if absf(current - 1.0) < 0.01 and target == 1.0:
-		current = 1.0
+	if absf(current - normal) < 0.01 and target == normal:
+		current = normal
 	world.time_scale = current
-	world.slowmo_amount = clampf((1.0 - current) / maxf(1.0 - min_scale, 0.001), 0.0, 1.0)
+	world.slowmo_amount = clampf((normal - current) / maxf(normal - min_scale, 0.001), 0.0, 1.0)
 	for node: Node in get_tree().get_nodes_in_group(&"fx_particles"):
 		(node as GPUParticles2D).speed_scale = current
 
 
 func _exit_tree() -> void:
 	if world != null:
-		world.time_scale = 1.0
+		world.time_scale = world.normal_time_scale
 
 
 func _anyone_holding() -> bool:
@@ -109,8 +110,9 @@ func _is_grabbing(pl: Player) -> bool:
 ## projectile's slowdown is scaled by its slowmo_factor (thrown weapons slow time half as
 ## much as bullets).
 func _target_scale() -> float:
-	var slowest: float = 1.0
-	var span: float = maxf(1.0 - min_scale, 0.001)
+	var normal: float = _normal()
+	var slowest: float = normal
+	var span: float = maxf(normal - min_scale, 0.001)
 	for p: Projectile in world.projectiles.projectiles:
 		p.slowmo_cause = 0.0
 		if not p.alive or p.state == Projectile.State.HELD:
@@ -122,9 +124,14 @@ func _target_scale() -> float:
 			if dist >= near_radius:
 				continue
 			var t: float = clampf((dist - full_slow_radius) / maxf(near_radius - full_slow_radius, 0.001), 0.0, 1.0)
-			var full: float = lerpf(min_scale, 1.0, pow(t, falloff_power))
-			var scale: float = lerpf(1.0, full, p.slowmo_factor)
+			var full: float = lerpf(min_scale, normal, pow(t, falloff_power))
+			var scale: float = lerpf(normal, full, p.slowmo_factor)
 			slowest = minf(slowest, scale)
 			# Remember how much THIS projectile is slowing time (only these get the circle).
-			p.slowmo_cause = maxf(p.slowmo_cause, clampf((1.0 - scale) / span, 0.0, 1.0))
+			p.slowmo_cause = maxf(p.slowmo_cause, clampf((normal - scale) / span, 0.0, 1.0))
 	return slowest
+
+
+## Normal game speed (GameWorld.normal_time_scale); slow motion is relative to it.
+func _normal() -> float:
+	return world.normal_time_scale if world != null else 1.0

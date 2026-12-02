@@ -54,6 +54,9 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
   - **Laser gun:** every shot must be charged (hold, release when full). Not catchable.
     Rolling doesn't cancel a charge; a full charge released during roll recovery fires as
     soon as the player can act.
+  - **Orb gun:** slow heavy physical orb: big, catchable, huge knockback, 3 shots/clip.
+    Physical damage scales with speed, so a punched-back orb (speed raised to at least
+    `punch_min_speed`) hits about 2.3x harder.
   - **Beam gun:** one beam per clip, then a reload. The beam is **hitscan**
     (`ProjectileManager.fire_beam`): it hits everything along its whole path the instant it
     fires and stops at walls. An active roll shield stops it and throws it back out as a
@@ -62,14 +65,15 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
     ends, turning with the roll, doing `beam_sweep_damage_mult` of the damage once per victim. There is no
     projectile, only a `beam_fired` signal that `BeamFlash` draws. Big recoil.
 - **Bullet classes** (`WeaponDef.shot_class`) decide how a shot is reflected:
-  - **PHYSICAL** (pellets): a roll shield mirrors it around the shield's face
-    (`Player.shield_normal()`). It can also be **punched** back along the punch
+  - **PHYSICAL** (pellets): a roll shield sends it back toward whoever fired it (like
+    energy, plus the deflector's velocity). It can also be **punched** back along the punch
     (`ProjectileManager.punch_reflect`). It inherits the shooter's velocity when fired
     (`inherit_velocity`) and the deflector's velocity on every reflect or punch
     (`deflector_inherit_velocity`). Only the component **along the shot's direction** is
     inherited (`inherited_speed`), so it changes the speed and never the path. Damage scales
     with speed / normal firing speed (`damage_of`, clamped by `physical_damage_*_mult`).
-  - **ENERGY** (laser): a shield sends it straight back toward whoever fired it.
+  - **ENERGY** (laser): a shield sends it straight back toward whoever fired it (no
+    velocity inheritance).
   - **BEAM** (beam gun): hitscan; a shield throws it back out as a sweep.
 - **Inventory & ammo:** one gun at a time (`Player.MAX_WEAPONS` = 1; pickups are only
   taken while unarmed, so throw your gun to swap). Stored in parallel arrays
@@ -121,7 +125,9 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
   (`aim_assist_*` in PlayerTuning). It runs in the simulation, so it is deterministic.
 - **Slow motion** (`fx/slow_motion.gd`): the closer any projectile is to a player it can hit
   (whatever its direction), the slower time runs, down to nearly a standstill (`min_scale`)
-  inside `full_slow_radius`. A grab attempt never triggers it. A successful catch slows time to
+  inside `full_slow_radius`. With 3+ players each projectile only has a chance to slow
+  time, rolled once at spawn with the seeded RNG (3 players 2/3, 4 players 1/3;
+  `ProjectileManager.slowmo_chance`). A grab attempt never triggers it. A successful catch slows time to
   `catch_scale` while the player holds the shot (aim window). At `grab_max_hold_ticks` the
   shot is auto-thrown toward the aim and time returns to normal. A safety valve (`max_slow_seconds`) stops a hovering projectile
   from stalling the game. It sets `GameWorld.time_scale`, which only paces how often `step()`
@@ -157,11 +163,30 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
   oversized muzzle flash, bullet trails, `RingPop` impact pops, directional camera kicks and
   zoom punch (`ShakeCamera`), dust on jump/land/turn/roll, `Debris` (scorch marks, shell
   casings) and placeholder synthesized sounds (`Sfx`; replace with real audio later).
+- **F3 debug overlay** (`DebugOverlay`): FPS, frame/physics ms, frame spikes, draw calls,
+  node/particle counts, time scale and hitstop (with a FREEZE tag). Use it to tell real
+  lag from intentional freezes.
+- **Ordinary-hit freezes are rate-limited** (`GameWorld.minor_hitstop_cooldown_ticks`), and
+  light hits (pellets) freeze only 1 tick, so rapid fire doesn't stutter.
+- **Particle materials are cached** in `Sparks` (shared by spread/speed; direction from node
+  rotation, color from modulate), so bursts don't trigger shader compiles mid-fight.
 - **Hitstop tiers:** normal hit `hit_hitstop_ticks` (3), kill `kill_hitstop_ticks` (10),
-  shield reflect `shield_hitstop_ticks` (8). Hitstop always runs in real time; slow motion
+  shield reflect `shield_hitstop_ticks` (2). Hitstop always runs in real time; slow motion
   never stretches it.
-- **Match:** first to `GameWorld.kills_to_win` wins (`match_won` signal). The winning blow
-  gets 20% speed for 0.5 s (`SlowMotion.killcam_*`), then scores reset.
+- **Match flow:** `begin_countdown()` gives a "3, 2, 1, GO" (`countdown_ticks`, players
+  can't act). First to `kills_to_win` wins (`match_won`). The winning blow gets 20% speed
+  (`SlowMotion.killcam_*`), then after `results_delay_ticks` the world freezes and
+  `match_finished` opens `ResultsScreen` (kills, deaths, damage, best reflect chain;
+  Rematch / Change level / Main menu). Stats live in `GameWorld.stat_*` and never affect
+  gameplay.
+- **Game speed:** the game runs at `GameWorld.normal_time_scale` (0.8) by default. All slow
+  motion, the roll's slow-mo resistance and sound pitch are relative to it.
+- **HUD extras:** damage numbers (`DamageNumber`), a kill feed, and a P1-P4 marker above
+  every player.
+- **Reflect-chain payoff:** after `chain_payoff_reflects` (3) reflects a shot is "hot" (gold
+  rings). Its hit gets `chain_hit_hitstop_ticks` and a big impact (`chain_hit`).
+- **Stagger:** being hit by your own shot after it was reflected (or your own reflected
+  beam) gives `stagger_hitstun_mult` x hitstun (`player_staggered`, dizzy stars).
 - **Controller jump-aim window:** for `jump_stick_aim_ticks` after a jump, the gamepad left
   stick (`PlayerInput.pad_move`, raw stick from the player's pad) aims instead of moving
   and doesn't change velocity. This is because A (jump) and the right stick (aim) share the
@@ -195,8 +220,8 @@ res://
                  hit_flash.gdshader
   ai/            BotController (debug AI: produces PlayerInput, toggled with F1 in the arena)
   weapons/       WeaponDef (+ pellet/laser/beam .tres), Weapons (registry), PickupManager
-  ui/            main_menu.tscn/main_menu.gd (main scene: title, level select, controls),
-                 PauseMenu, LevelPreview, MenuStyle, Hud
+  ui/            main_menu.tscn/main_menu.gd (main scene: title, match setup, level select,
+                 controls), PauseMenu, ResultsScreen, LevelPreview, MenuStyle, Hud
   assets/        sprites/, audio/
   tests/         headless gameplay tests
   tools/         check.sh (headless verification)

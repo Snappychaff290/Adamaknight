@@ -52,7 +52,9 @@ func _ready() -> void:
 func play(sound_name: String, pitch: float = 1.0) -> void:
 	if not _sounds.has(sound_name):
 		return
-	var time_pitch: float = lerpf(0.55, 1.0, clampf(world.time_scale, 0.0, 1.0)) if world != null else 1.0
+	var time_pitch: float = 1.0
+	if world != null:
+		time_pitch = lerpf(0.55, 1.0, clampf(world.time_scale / maxf(world.normal_time_scale, 0.01), 0.0, 1.0))
 	var layers: Array = _sounds[sound_name]
 	for layer: AudioStreamWAV in layers:
 		var p: AudioStreamPlayer = _players[_next_voice]

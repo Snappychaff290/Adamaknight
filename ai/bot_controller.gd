@@ -19,6 +19,19 @@ var defend_chance: float = 0.75
 var reflect_chance: float = 0.6
 ## Random aim error either side, in degrees.
 var aim_error_degrees: float = 7.0
+## Aim tracking lag: each tick the bot's idea of where the target is moves this fraction
+## of the way to the real position, so fast-moving targets can out-run its aim.
+var aim_tracking: float = 0.12
+## Beam (hitscan) wind-up: after getting a clear shot, wait this many ticks before firing,
+## plus extra aim error, so beam shots can be dodged and aren't frame-perfect.
+var beam_windup_min: int = 22
+var beam_windup_max: int = 48
+var beam_extra_error_degrees: float = 6.0
+## Punch reaction: after the target comes into reach, wait this many ticks before swinging,
+## and sometimes hesitate.
+var punch_reaction_min: int = 10
+var punch_reaction_max: int = 26
+var punch_hesitate_chance: float = 0.3
 ## Distance the bot tries to keep from its target.
 var preferred_distance: float = 150.0
 ## Ticks of firing per burst, and the pause range between bursts.
@@ -42,6 +55,9 @@ var _plan_projectile: int = -1
 var _plan_tick: int = 0
 var _threat_impact_ticks: float = INF
 var _weapon_action_tick: int = -100
+var _tracked_target: Vector2 = Vector2.INF
+var _beam_ready_tick: int = -1
+var _punch_ready_tick: int = -1
 
 
 func _init(seed_value: int = 4242) -> void:
@@ -62,7 +78,12 @@ func think(world: GameWorld, me: Player) -> PlayerInput:
 	if t >= _aim_error_until:
 		_aim_error = deg_to_rad(_rng.randf_range(-aim_error_degrees, aim_error_degrees))
 		_aim_error_until = t + _rng.randi_range(15, 40)
-	var aim: Vector2 = to_target.normalized().rotated(_aim_error) if dist > 1.0 else Vector2(me.facing, 0)
+	# Aim at where the bot THINKS the target is (lags behind a moving target).
+	if _tracked_target == Vector2.INF:
+		_tracked_target = target.global_position
+	_tracked_target = _tracked_target.lerp(target.global_position, aim_tracking)
+	var to_tracked: Vector2 = _tracked_target - me_pos
+	var aim: Vector2 = to_tracked.normalized().rotated(_aim_error) if to_tracked.length() > 1.0 else Vector2(me.facing, 0)
 
 	# --- Movement: keep the preferred distance, strafe in between.
 	var side: float = signf(to_target.x) if absf(to_target.x) > 1.0 else 1.0
@@ -128,9 +149,17 @@ func think(world: GameWorld, me: Player) -> PlayerInput:
 	# --- Weapons: fetch one if unarmed; switch away from or throw empty guns.
 	var def: WeaponDef = me.current_weapon()
 	if def == null:
-		# Unarmed: punch if the target is in reach, otherwise go fetch a gun.
-		if dist < me.tuning.punch_reach + 8.0 and t % 24 < 12:
-			held |= PlayerInput.SHOOT
+		# Unarmed: punch if the target is in reach (after a human-ish reaction delay),
+		# otherwise go fetch a gun.
+		if dist < me.tuning.punch_reach + 8.0:
+			if _punch_ready_tick < 0:
+				_punch_ready_tick = t + _rng.randi_range(punch_reaction_min, punch_reaction_max)
+			elif t >= _punch_ready_tick:
+				if _rng.randf() >= punch_hesitate_chance:
+					held |= PlayerInput.SHOOT
+				_punch_ready_tick = t + _rng.randi_range(punch_reaction_min, punch_reaction_max)
+		else:
+			_punch_ready_tick = -1
 		var pickup: Vector2 = world.pickups.nearest_available(me_pos)
 		if pickup != Vector2.INF:
 			move_x = signf(pickup.x - me_pos.x) if absf(pickup.x - me_pos.x) > 4.0 else 0.0
@@ -163,6 +192,20 @@ func think(world: GameWorld, me: Player) -> PlayerInput:
 	var climbing: bool = not on_floor and to_target.y < -70.0 and me.velocity.y > -150.0
 	if climbing:
 		return _finish(Vector2.DOWN, move_x, held | PlayerInput.SHOOT)
+
+	# --- Beam (instant hit): wind up after getting a clear shot, then fire once, with
+	# extra aim error, so it's dodgeable.
+	if def.hitscan:
+		if not has_los:
+			_beam_ready_tick = -1
+		elif _beam_ready_tick < 0:
+			_beam_ready_tick = t + _rng.randi_range(beam_windup_min, beam_windup_max)
+		elif t >= _beam_ready_tick:
+			var extra: float = deg_to_rad(_rng.randf_range(-beam_extra_error_degrees, beam_extra_error_degrees))
+			aim = aim.rotated(extra)
+			held |= PlayerInput.SHOOT
+			_beam_ready_tick = -1
+		return _finish(aim, move_x, held)
 
 	# --- Shoot in bursts when there is line of sight.
 	if dist < 420.0 and has_los:

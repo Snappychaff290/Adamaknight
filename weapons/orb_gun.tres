@@ -1,0 +1,29 @@
+[gd_resource type="Resource" script_class="WeaponDef" format=3]
+
+[ext_resource type="Script" path="res://weapons/weapon_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+display_name = "ORB"
+color = Color(1, 0.8, 0.35, 1)
+gun_length = 8.0
+auto_fire = false
+cooldown_ticks = 30
+charge_ticks = 0
+recoil = 260.0
+spread_degrees = 0.0
+clip_size = 3
+clips = 2
+reload_ticks = 60
+shot_class = 0
+inherit_velocity = 0.35
+glow = false
+shot_speed = 140.0
+shot_damage = 30
+shot_radius = 7.0
+shot_gravity = 40.0
+catchable = true
+piercing = false
+beam_length = 0.0
+knockback_mult = 2.5
+lifetime_ticks = 360

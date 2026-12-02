@@ -12,6 +12,8 @@ const MAX_PLAYERS: int = 4
 enum SlotKind { HUMAN, AI, OFF }
 
 var level_index: int = 0
+## Page the main menu opens on next time ("" = title, "levels" = level select).
+var menu_start_page: String = ""
 var kills_to_win: int = 5
 ## Per player slot (P1..P4): who controls it, and which input device a human uses.
 var slot_kinds: Array[int] = [SlotKind.HUMAN, SlotKind.HUMAN, SlotKind.OFF, SlotKind.OFF]
@@ -47,6 +49,12 @@ func go_to_menu() -> void:
 	get_tree().paused = false
 	Palette.set_player_slots([] as Array[int])
 	get_tree().change_scene_to_file(MENU_SCENE)
+
+
+## Back to the menu, straight to the level select (keeps the player setup).
+func go_to_level_select() -> void:
+	menu_start_page = "levels"
+	go_to_menu()
 
 
 func quit_game() -> void:

@@ -58,7 +58,11 @@ func _ready() -> void:
 	_page_setup = _build_setup_page()
 	_page_levels = _build_level_page()
 	_page_controls = _build_controls_page()
-	_show_page(_page_main)
+	if GameSession.menu_start_page == "levels":
+		_show_page(_page_levels)
+	else:
+		_show_page(_page_main)
+	GameSession.menu_start_page = ""
 
 
 # ------------------------------------------------------------------ pages
