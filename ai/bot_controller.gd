@@ -136,7 +136,7 @@ func think(world: GameWorld, me: Player) -> PlayerInput:
 			var away_from_shot: Vector2 = (me_pos - threat.position).normalized()
 			if _plan == Plan.REFLECT:
 				# Face away so the back shield points at the shot, then roll into it.
-				if _threat_impact_ticks <= reflect_lead_ticks and me.action == Player.Action.NONE:
+				if _threat_impact_ticks <= reflect_lead_ticks and me.roll_phase == Player.RollPhase.NONE:
 					held |= PlayerInput.ROLL
 				return _finish(away_from_shot, 0.0, held)
 			# Grab is a single-tick check: press when the shot will be in reach next tick.

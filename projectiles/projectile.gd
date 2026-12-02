@@ -37,6 +37,8 @@ var holder_id: int = -1
 ## Speed the projectile had when caught (throw speed is derived from it).
 var caught_speed: float = 0.0
 var age_ticks: int = 0
+## Thrown weapons: surfaces bounced off so far.
+var bounces: int = 0
 ## Reflect chain length: each shield reflect adds speed and damage.
 var deflect_count: int = 0
 ## Set once the reflect chain is long enough for the payoff (new look, big hit).

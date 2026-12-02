@@ -74,6 +74,17 @@ extends Node2D
 @export var explosion_hitstop_ticks: int = 5
 ## Thrown weapons trigger slow motion only this much compared to bullets.
 @export var weapon_slowmo_factor: float = 0.5
+## A thrown weapon only explodes on a surface it hits nearly head-on: within this many
+## degrees of straight into it. Shallower hits bounce off instead.
+@export var weapon_explode_max_angle_degrees: float = 45.0
+## Bounce: fraction of the speed INTO the surface that comes back out...
+@export var weapon_bounce_restitution: float = 0.6
+## ...and fraction of the speed ALONG the surface that is kept.
+@export var weapon_bounce_friction: float = 0.85
+## After this many bounces the next surface makes it explode whatever the angle.
+@export var weapon_max_bounces: int = 3
+## A bounce that leaves it slower than this makes it explode (it has come to rest).
+@export var weapon_bounce_min_speed: float = 60.0
 @export_group("")
 @export var world_mask: int = Layers.WORLD
 
@@ -256,11 +267,30 @@ func _tick_one(p: Projectile, players: Array[Player]) -> void:
 	p.position = to
 	if not wall.is_empty():
 		if thrown:
-			_explode(p, to, players)
+			_thrown_hit_surface(p, to, wall["normal"], players)
 		else:
 			var normal: Vector2 = wall["normal"]
 			world.projectile_hit_wall.emit(to, normal)
 			p.alive = false
+
+
+## A thrown weapon touched a wall/floor/ceiling: it explodes on a direct hit (close to
+## head-on) and bounces off a glancing one.
+func _thrown_hit_surface(p: Projectile, pos: Vector2, normal: Vector2, players: Array[Player]) -> void:
+	var speed: float = p.velocity.length()
+	var head_on: float = 1.0 if speed < 0.001 else (-p.velocity / speed).dot(normal)
+	if head_on >= cos(deg_to_rad(weapon_explode_max_angle_degrees)) or p.bounces >= weapon_max_bounces:
+		_explode(p, pos, players)
+		return
+	var into: Vector2 = normal * p.velocity.dot(normal)
+	var along: Vector2 = p.velocity - into
+	p.velocity = along * weapon_bounce_friction - into * weapon_bounce_restitution
+	p.bounces += 1
+	if p.velocity.length() < weapon_bounce_min_speed:
+		_explode(p, pos, players)
+		return
+	p.position = pos + normal * 0.5  # step off the surface so the next ray starts clear
+	world.projectile_hit_wall.emit(pos, normal)
 
 
 ## Instant beam from `from` along `dir`: hits every body on its path at once, stops at a
@@ -333,7 +363,9 @@ func _tick_sweeps(players: Array[Player]) -> void:
 		sweep.ticks_left -= 1
 		var def: WeaponDef = Weapons.get_def(sweep.weapon_id)
 		var dir: Vector2 = pl.shield_normal()
-		var from: Vector2 = pl.global_position + dir * (Player.SHIELD_OFFSET + 2.0)
+		var from: Vector2 = pl.global_position + Vector2(0, pl.roll_drop()) + dir * (Player.SHIELD_OFFSET + 2.0)
+		if not raycast_world(pl.global_position, from).is_empty():
+			from = pl.global_position  # shield is down in the floor: fire from the body
 		var to: Vector2 = from + dir * def.beam_range
 		var wall: Dictionary = raycast_world(from, to)
 		if not wall.is_empty():

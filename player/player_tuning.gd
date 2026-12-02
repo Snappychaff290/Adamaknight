@@ -29,7 +29,7 @@ extends Resource
 
 @export_group("Jump")
 ## Initial upward velocity of a jump.
-@export var jump_velocity: float = 360.0
+@export var jump_velocity: float = 340.0
 ## Gravity while rising.
 @export var gravity: float = 900.0
 ## Gravity multiplier while falling (snappier arcs).
@@ -190,9 +190,19 @@ extends Resource
 ## Minimum ticks between roll starts.
 @export var roll_cooldown_ticks: int = 30
 ## A roll started on the GROUND opens with a dive (the "dive" frames) lasting this many
-## roll ticks; the body and its back shield only start spinning after it (the full spin
-## still finishes by the end of the roll). Air rolls/flips spin right away.
+## roll ticks. During the dive the body (and its back shield) tips forward by
+## roll_dive_turn_degrees, fast at first and slowing down (roll_dive_ease_power); the
+## spin then carries on from there and still finishes the full turn by the end of the
+## roll. Air rolls/flips spin right away.
 @export var roll_dive_ticks: int = 9
+@export var roll_dive_turn_degrees: float = 90.0
+## Ease-out of the dive (frames and rotation): 1 = linear, higher = faster start, slower end.
+@export var roll_dive_ease_power: float = 2.0
+## While rolling on the ground the body (and its shield) sits this many px lower, so it
+## rolls along the floor instead of spinning in place at standing height. It eases in over
+## the end of the dive and back out over the last roll_drop_out_fraction of the roll.
+@export var roll_drop_px: float = 6.0
+@export var roll_drop_out_fraction: float = 0.12
 ## How much the roll (spin, shield window and recovery) ignores slow motion.
 ## 0 = slows like everything else, 1 = always full speed, 0.5 = halfway:
 ## roll speed = lerp(time_scale, 1, this), e.g. time 0.1 -> roll at 0.55.

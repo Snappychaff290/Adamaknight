@@ -4,7 +4,10 @@ extends CharacterBody2D
 ## once per fixed tick with a PlayerInput. Never reads the Input singleton.
 ## Everything under "Simulation state" is what a rollback snapshot would need to save.
 
-enum Action { NONE, ROLLING, ROLL_RECOVERY, GRAB_ACTIVE, GRAB_WHIFF, HOLDING }
+## Hand actions (grab / hold). The dodge roll is a separate state (RollPhase), so rolling,
+## grabbing and throwing never cancel or block each other.
+enum Action { NONE, GRAB_ACTIVE, GRAB_WHIFF, HOLDING }
+enum RollPhase { NONE, ROLLING, RECOVERY }
 
 const BODY_SIZE: Vector2 = Vector2(20, 32)
 ## Hand-drawn animations: one folder per animation, one PNG per frame (as Pixelorama
@@ -12,6 +15,14 @@ const BODY_SIZE: Vector2 = Vector2(20, 32)
 ## shown as drawn; each player gets a 1 px outline in their color. If the folder is empty
 ## or missing, the code-drawn placeholder body is used instead.
 const ANIM_DIR: String = "res://assets/sprites/player"
+## Separate arm sprite (drawn pointing DOWN). Its #00ff00 pixel is the shoulder joint; it is
+## pinned to the #00ff00 pixel of the current body frame and rotated toward the aim.
+## Frames without a joint pixel hide the arm. Joint pixels are recolored to JOINT_COLOR.
+const ARM_PATH: String = "res://assets/sprites/arm/arm.png"
+const JOINT_MARKER: Color = Color8(0, 255, 0)
+const JOINT_COLOR: Color = Color8(0x56, 0x51, 0x5d)
+## Bottom rows of the arm drawing that form the fist (kept unstretched when punching).
+const ARM_FIST_ROWS: int = 5
 ## Animations the player uses (a sub-folder each) and their playback speed (frames/s).
 ## run speeds up / slows down with running speed; dive and roll are driven by the roll.
 const ANIM_FPS := {"idle": 6.0, "run": 12.0, "dive": 0.0, "roll": 0.0, "air": 8.0}
@@ -25,6 +36,11 @@ const TURN_SKID_SPEED: float = 70.0
 const MAX_WEAPONS: int = 1
 ## Squash pose held while sliding (visual only).
 const SLIDE_POSE: Vector2 = Vector2(1.25, 0.65)
+## Slight vertical stretch on the first DIVE_STRETCH_FRAMES frames of a dive (visual only).
+const DIVE_STRETCH: Vector2 = Vector2(0.94, 1.12)
+const DIVE_STRETCH_FRAMES: int = 2
+## Screen-space squash while rolling: slightly wider, compressed vertically (visual only).
+const ROLL_SQUASH: Vector2 = Vector2(1.05, 0.85)
 const HIT_FLASH_SHADER: Shader = preload("res://fx/hit_flash.gdshader")
 
 @export var tuning: PlayerTuning
@@ -39,6 +55,7 @@ var alive: bool = true
 var facing: int = 1
 var aim: Vector2 = Vector2.RIGHT
 var action: Action = Action.NONE
+var roll_phase: RollPhase = RollPhase.NONE
 ## Remaining ticks of the current action phase (elapsed ticks while HOLDING).
 var action_ticks: int = 0
 var roll_dir: int = 1
@@ -122,9 +139,21 @@ var _gun_kick: float = 0.0
 var _punch_anim: float = 0.0
 ## Current visual lean (radians).
 var _lean: float = 0.0
+var _roll_squash_root: Node2D
+var _arm: Node2D
+var _arm_texture: Texture2D
+var _arm_joint: Vector2i = Vector2i(-1, -1)
+## The arm in three pieces (so a punch can stretch it): shoulder part, one stretchable
+## row, and the fist (the last ARM_FIST_ROWS rows of the drawing).
+var _arm_upper: Sprite2D
+var _arm_stretch: Sprite2D
+var _arm_fist: Sprite2D
+## 0..1: how much of ROLL_SQUASH is applied (eases in/out with the roll).
+var _roll_squash_amount: float = 0.0
 ## Loaded animations: name -> Array[Texture2D] (empty = placeholder body).
 var _anims: Dictionary = {}
 var _anim_name: String = ""
+var _anim_frame: int = 0
 var _anim_time: float = 0.0
 ## Game speed seen at the last tick (animations follow slow motion).
 var _anim_speed: float = 1.0
@@ -234,7 +263,7 @@ func _ground_near() -> bool:
 
 ## Body rotation (smooth; 0 when upright). Mid-roll the body spins with the roll.
 func body_angle() -> float:
-	if action != Action.ROLLING:
+	if roll_phase != RollPhase.ROLLING:
 		return 0.0
 	return roll_dir * _spin_progress(roll_progress) / float(maxi(tuning.roll_ticks, 1)) * TAU
 
@@ -379,7 +408,7 @@ func _update_movement(input: PlayerInput, can_control: bool, world: GameWorld) -
 		else:
 			jump_hold_left = 0
 	# Flipping in the air slightly lowers gravity.
-	if action == Action.ROLLING and not on_floor:
+	if roll_phase == RollPhase.ROLLING and not on_floor:
 		hold_mult *= tuning.roll_air_gravity_mult
 	_apply_gravity(hold_mult)
 
@@ -492,7 +521,7 @@ func _update_horizontal(input: PlayerInput, can_control: bool, on_floor: bool) -
 		return
 	if on_floor:
 		var friction: float = tuning.ground_friction
-		if action == Action.ROLLING:
+		if roll_phase == RollPhase.ROLLING:
 			friction = tuning.roll_ground_decel  # a rolling body slides more
 		if sliding:
 			friction = minf(friction, tuning.slide_friction)
@@ -508,9 +537,12 @@ func _apply_gravity(mult: float) -> void:
 
 
 func _action_move_mult() -> float:
+	var roll_mult: float = tuning.roll_recovery_move_mult if roll_phase == RollPhase.RECOVERY else 1.0
+	return roll_mult * _hand_move_mult()
+
+
+func _hand_move_mult() -> float:
 	match action:
-		Action.ROLL_RECOVERY:
-			return tuning.roll_recovery_move_mult
 		Action.GRAB_WHIFF:
 			return tuning.grab_whiff_move_mult
 		Action.HOLDING:
@@ -523,8 +555,8 @@ func _update_action(input: PlayerInput, world: GameWorld, can_control: bool) -> 
 	roll_buffer_left = _buffer(input.roll_pressed, roll_buffer_left)
 	grab_buffer_left = _buffer(input.grab_pressed, grab_buffer_left)
 	shoot_buffer_left = _buffer(input.shoot_pressed, shoot_buffer_left)
-	match action:
-		Action.ROLLING:
+	match roll_phase:
+		RollPhase.ROLLING:
 			roll_progress_prev = roll_progress
 			roll_progress += _roll_rate(world)
 			if roll_progress >= tuning.roll_ticks:
@@ -534,12 +566,13 @@ func _update_action(input: PlayerInput, world: GameWorld, can_control: bool) -> 
 					roll_progress_prev -= tuning.roll_ticks
 					roll_started_grounded = false  # later loops are pure flips (no dive)
 				else:
-					_set_action(Action.ROLL_RECOVERY, 0)
+					roll_phase = RollPhase.RECOVERY
 					roll_recovery_left = float(tuning.roll_recovery_ticks)
-		Action.ROLL_RECOVERY:
+		RollPhase.RECOVERY:
 			roll_recovery_left -= _roll_rate(world)
 			if roll_recovery_left <= 0.0:
-				_set_action(Action.NONE, 0)
+				roll_phase = RollPhase.NONE
+	match action:
 		Action.GRAB_WHIFF:
 			action_ticks -= 1
 			if action_ticks <= 0:
@@ -563,21 +596,21 @@ func _update_action(input: PlayerInput, world: GameWorld, can_control: bool) -> 
 				if threw_with_shoot:
 					shoot_buffer_left = 0
 				grab_buffer_left = 0  # the release isn't a new grab
-			else:
-				return
 
 	if not can_control:
 		return
-	if action == Action.NONE:
-		if roll_buffer_left > 0 and _can_roll():
-			roll_buffer_left = 0
-			_start_roll(input, world)
-		elif grab_buffer_left > 0:
-			grab_buffer_left = 0
-			_set_action(Action.GRAB_ACTIVE, tuning.grab_active_ticks)
-	# Shooting works when idle and during a dodge roll (not while grabbing/recovering).
-	var can_shoot: bool = action == Action.NONE or action == Action.ROLLING
-	_update_weapon(input, world, can_shoot and not threw_with_shoot)
+	# Roll and grab are independent: either can start whatever the other is doing.
+	if roll_phase == RollPhase.NONE and roll_buffer_left > 0 and _can_roll():
+		roll_buffer_left = 0
+		_start_roll(input, world)
+	if action == Action.NONE and grab_buffer_left > 0:
+		grab_buffer_left = 0
+		_set_action(Action.GRAB_ACTIVE, tuning.grab_active_ticks)
+	# Shooting works when idle and during a dodge roll (not while holding a catch, after a
+	# missed grab or in roll recovery). Throwing the gun works at any time.
+	var can_shoot: bool = (action == Action.NONE or action == Action.GRAB_ACTIVE) \
+		and roll_phase != RollPhase.RECOVERY and not threw_with_shoot
+	_update_weapon(input, world, can_shoot)
 
 
 # ------------------------------------------------------------------ weapons
@@ -647,7 +680,7 @@ func _update_weapon(input: PlayerInput, world: GameWorld, can_act: bool) -> void
 		charge = 0
 		shoot_buffer_left = 0
 		world.weapon_switched.emit(player_id)
-	if can_act and input.throw_pressed:
+	if input.throw_pressed:  # throwing is never blocked by rolling or grabbing
 		world.throw_weapon(self)
 		remove_current_weapon()
 		return
@@ -747,7 +780,7 @@ func _start_roll(input: PlayerInput, world: GameWorld) -> void:
 	roll_cooldown_left = tuning.roll_cooldown_ticks
 	roll_progress = 0.0
 	roll_progress_prev = 0.0
-	_set_action(Action.ROLLING, 0)
+	roll_phase = RollPhase.ROLLING
 	world.player_rolled.emit(player_id, global_position, roll_dir)
 
 
@@ -772,7 +805,7 @@ func is_invulnerable() -> bool:
 
 ## The back shield only protects DURING a dodge roll (inside the roll_shield window).
 func is_shield_active() -> bool:
-	if not alive or action != Action.ROLLING:
+	if not alive or roll_phase != RollPhase.ROLLING:
 		return false
 	return roll_progress >= tuning.roll_shield_from and roll_progress_prev < tuning.roll_shield_to
 
@@ -780,24 +813,52 @@ func is_shield_active() -> bool:
 ## Body rotation during a roll, in 45-degree steps. Used by BOTH the sprite and the
 ## shield collision, so what you see is exactly what blocks.
 func roll_angle() -> float:
-	return _angle_for_progress(roll_progress) if action == Action.ROLLING else 0.0
+	return _angle_for_progress(roll_progress) if roll_phase == RollPhase.ROLLING else 0.0
 
 
 func _angle_step(progress: float) -> int:
 	return roundi(_spin_progress(progress) / float(maxi(tuning.roll_ticks, 1)) * 8.0)
 
 
-## Ground rolls hold still during the dive, then spin the full turn in the time left.
+## Ground roll: how far the spinning body (sprite AND shield collision) sits below its
+## standing position (pixels, down). Simulation state only, so drawing and blocking match.
+func roll_drop() -> float:
+	if roll_phase != RollPhase.ROLLING or not was_on_floor:
+		return 0.0
+	var total: float = float(maxi(tuning.roll_ticks, 1))
+	var amount: float = 1.0
+	var lead: float = _dive_ticks()
+	if lead > 0.0 and roll_progress < lead:
+		amount = smoothstep(0.4, 1.0, roll_progress / lead)  # sinks over the end of the dive
+	var out_start: float = total * (1.0 - clampf(tuning.roll_drop_out_fraction, 0.0, 1.0))
+	if roll_progress > out_start:
+		amount *= 1.0 - clampf((roll_progress - out_start) / maxf(total - out_start, 0.001), 0.0, 1.0)
+	return tuning.roll_drop_px * amount
+
+
+## Length of the dive that opens a ground roll (0 for air rolls).
 func _dive_ticks() -> float:
 	return float(tuning.roll_dive_ticks) if roll_started_grounded else 0.0
 
 
+## How far the body has turned, in roll ticks (total = one full turn). Ground rolls tip
+## forward by roll_dive_turn_degrees during the dive (eased: fast, then slowing), then spin
+## the rest of the turn evenly.
 func _spin_progress(progress: float) -> float:
 	var lead: float = _dive_ticks()
 	if lead <= 0.0:
 		return progress
 	var total: float = float(maxi(tuning.roll_ticks, 1))
-	return clampf((progress - lead) / maxf(total - lead, 1.0), 0.0, 1.0) * total
+	var dive_turn: float = clampf(tuning.roll_dive_turn_degrees / 360.0, 0.0, 1.0)
+	if progress < lead:
+		return dive_turn * _dive_ease(progress / lead) * total
+	var rest: float = clampf((progress - lead) / maxf(total - lead, 1.0), 0.0, 1.0)
+	return (dive_turn + (1.0 - dive_turn) * rest) * total
+
+
+## Ease-out for the dive: starts fast, ends slow.
+func _dive_ease(t: float) -> float:
+	return 1.0 - pow(1.0 - clampf(t, 0.0, 1.0), maxf(tuning.roll_dive_ease_power, 0.01))
 
 
 func _angle_for_progress(progress: float) -> float:
@@ -821,8 +882,9 @@ func shield_local_rect() -> Rect2:
 ## The shield is swept through every 45-degree step it passed during this tick, so a roll
 ## spinning fast (relative to the sim, in slow-mo) can't skip over a projectile.
 func shield_segment_t(a: Vector2, b: Vector2, radius: float) -> float:
-	var la: Vector2 = a - global_position
-	var lb: Vector2 = b - global_position
+	var pivot: Vector2 = global_position + Vector2(0, roll_drop())
+	var la: Vector2 = a - pivot
+	var lb: Vector2 = b - pivot
 	var rect: Rect2 = shield_local_rect().grow(radius)
 	var best: float = -1.0
 	for k: int in range(_angle_step(roll_progress_prev), _angle_step(roll_progress) + 1):
@@ -883,6 +945,7 @@ func take_hit(damage: int, dir: Vector2, attacker_id: int, knockback_mult: float
 	jump_hold_left = 0
 	held_projectile_id = -1
 	_set_action(Action.NONE, 0)
+	roll_phase = RollPhase.NONE
 	return health <= 0
 
 
@@ -892,6 +955,7 @@ func die() -> void:
 	respawn_left = tuning.respawn_ticks
 	held_projectile_id = -1
 	_set_action(Action.NONE, 0)
+	roll_phase = RollPhase.NONE
 
 
 func respawn(at: Vector2) -> void:
@@ -927,6 +991,7 @@ func respawn(at: Vector2) -> void:
 	grab_buffer_left = 0
 	shoot_buffer_left = 0
 	_set_action(Action.NONE, 0)
+	roll_phase = RollPhase.NONE
 
 
 # ---------------------------------------------------------------- visuals only
@@ -951,12 +1016,29 @@ func _build_visuals() -> void:
 		sprite.texture = (_anims["idle"] as Array[Texture2D])[0]
 		mat.set_shader_parameter("outline_color", color)
 	sprite.material = mat
-	_visual.add_child(sprite)
+	# Screen-space squash for the roll: scaled on this parent (pivot at the feet), so it
+	# compresses vertically on screen whatever angle the sprite is rotated to.
+	_roll_squash_root = Node2D.new()
+	_roll_squash_root.position = Vector2(0, BODY_SIZE.y * 0.5)
+	_visual.add_child(_roll_squash_root)
+	sprite.position = Vector2(0, -BODY_SIZE.y * 0.5)
+	_roll_squash_root.add_child(sprite)
 
 	_shield_visual = Node2D.new()
 	_shield_visual.material = FxResources.unshaded_material()
 	_shield_visual.draw.connect(_draw_shield)
 	sprite.add_child(_shield_visual)
+
+	if not _anims.is_empty() and ResourceLoader.exists(ARM_PATH):
+		_arm_texture = _padded(load(ARM_PATH) as Texture2D)
+		_arm_joint = joint_of(_arm_texture)
+		_arm = Node2D.new()  # pivot at the shoulder joint
+		_arm.use_parent_material = true
+		_arm.visible = false
+		sprite.add_child(_arm)
+		_arm_upper = _arm_piece()
+		_arm_stretch = _arm_piece()
+		_arm_fist = _arm_piece()
 
 	_overlay = Node2D.new()
 	_overlay.material = FxResources.unshaded_material()
@@ -994,11 +1076,11 @@ func _update_animation(delta: float) -> void:
 	var anim: String = "idle"
 	var frame: int = 0
 	var dt: float = delta * _anim_speed
-	if action == Action.ROLLING and (_anims.has("dive") or _anims.has("roll")):
+	if roll_phase == RollPhase.ROLLING and (_anims.has("dive") or _anims.has("roll")):
 		var dive: float = _dive_ticks()
 		if dive > 0.0 and roll_progress < dive and _anims.has("dive"):
 			anim = "dive"
-			frame = int(roll_progress / dive * _frame_count("dive"))
+			frame = int(_dive_ease(roll_progress / dive) * _frame_count("dive"))
 		elif _anims.has("roll"):
 			anim = "roll"
 			frame = int(roll_progress) % _frame_count("roll")
@@ -1020,7 +1102,52 @@ func _update_animation(delta: float) -> void:
 		_anim_name = anim
 		_anim_time = 0.0
 	var frames: Array[Texture2D] = _anims[anim]
-	sprite.texture = frames[clampi(frame, 0, frames.size() - 1)]
+	_anim_frame = clampi(frame, 0, frames.size() - 1)
+	sprite.texture = frames[_anim_frame]
+
+
+## Pins the arm's joint to the body frame's joint and points it at the aim (visual only).
+## When punching, the arm telescopes: its last row above the fist stretches and the fist
+## shoots out along the aim to the punch reach, then pulls back.
+func _update_arm() -> void:
+	if _arm == null:
+		return
+	var body_joint: Vector2i = joint_of(sprite.texture)
+	_arm.visible = alive and body_joint.x >= 0 and _arm_joint.x >= 0
+	if not _arm.visible:
+		return
+	var tex_size: Vector2 = sprite.texture.get_size()
+	var at := Vector2(body_joint) + Vector2(0.5, 0.5) - tex_size * 0.5  # sprite is centered
+	if sprite.flip_h:
+		at.x = -at.x
+	_arm.position = at
+	# Drawn pointing down (+y), so subtract 90 degrees; cancel the body's own rotation.
+	_arm.rotation = aim.angle() - PI * 0.5 - sprite.rotation
+
+	var flip: bool = sprite.flip_h
+	var arm_w: int = _arm_texture.get_width()
+	var arm_h: int = _arm_texture.get_height()
+	var jx: float = float(arm_w - 1 - _arm_joint.x) if flip else float(_arm_joint.x)
+	var left: float = -jx - 0.5
+	var top: float = -float(_arm_joint.y) - 0.5
+	var fist_start: int = clampi(arm_h - 1 - ARM_FIST_ROWS, 1, arm_h - 1)
+	# Punch: stretch so the fist reaches about punch_reach from the body center.
+	var extra: float = 0.0
+	if _punch_anim > 0.0 and current_weapon() == null:
+		var arm_len: float = float(arm_h - 1) - float(_arm_joint.y) - 0.5
+		var shoulder_along: float = at.rotated(sprite.rotation).dot(aim)  # shoulder's head start
+		extra = roundf(maxf(tuning.punch_reach - arm_len - shoulder_along, 0.0) * _punch_anim)
+	for piece: Sprite2D in [_arm_upper, _arm_stretch, _arm_fist]:
+		piece.flip_h = flip
+	_arm_upper.region_rect = Rect2(0, 0, arm_w, fist_start)
+	_arm_upper.position = Vector2(left, top)
+	# The row just above the fist fills the gap while the arm is extended.
+	_arm_stretch.region_rect = Rect2(0, fist_start - 1, arm_w, 1)
+	_arm_stretch.position = Vector2(left, top + fist_start - 1)
+	_arm_stretch.scale = Vector2(1, 1.0 + extra)
+	_arm_stretch.visible = extra > 0.0
+	_arm_fist.region_rect = Rect2(0, fist_start, arm_w, arm_h - fist_start)
+	_arm_fist.position = Vector2(left, top + fist_start + extra)
 
 
 func _frame_count(anim: String) -> int:
@@ -1049,14 +1176,23 @@ func _process(delta: float) -> void:
 	_squash = _squash.lerp(SLIDE_POSE if sliding and alive else Vector2.ONE, settle)
 	_gun_kick = lerpf(_gun_kick, 0.0, settle)
 	_punch_anim = maxf(_punch_anim - delta * 7.0, 0.0)
-	sprite.scale = _squash
-	# Keep the feet planted while squashed/stretched.
-	sprite.position = Vector2(0, (1.0 - _squash.y) * BODY_SIZE.y * 0.5)
 	sprite.flip_h = facing < 0
 	if not _anims.is_empty():
 		_update_animation(delta)
+	var pose: Vector2 = _squash
+	if roll_phase == RollPhase.ROLLING and _anim_name == "dive" and _anim_frame < DIVE_STRETCH_FRAMES:
+		pose *= DIVE_STRETCH  # spring up into the dive
+	sprite.scale = pose
+	# Keep the feet planted while squashed/stretched.
+	sprite.position = Vector2(0, (1.0 - pose.y) * BODY_SIZE.y * 0.5 + roll_drop() - BODY_SIZE.y * 0.5)
+	# Squashed a little vertically while rolling (after the dive's stretch frames).
+	var squash_target: float = 0.0
+	if alive and roll_phase == RollPhase.ROLLING and not (_anim_name == "dive" and _anim_frame < DIVE_STRETCH_FRAMES):
+		squash_target = 1.0
+	_roll_squash_amount = lerpf(_roll_squash_amount, squash_target, 1.0 - exp(-20.0 * delta))
+	_roll_squash_root.scale = Vector2.ONE.lerp(ROLL_SQUASH, _roll_squash_amount)
 	# Spin interpolated between ticks, still in 45-degree steps.
-	if action == Action.ROLLING:
+	if roll_phase == RollPhase.ROLLING:
 		sprite.rotation = _angle_for_progress(lerpf(roll_progress_prev, roll_progress, _render_alpha))
 		_lean = 0.0
 	else:
@@ -1068,6 +1204,7 @@ func _process(delta: float) -> void:
 			target *= 0.5
 		_lean = lerpf(_lean, target, 1.0 - exp(-12.0 * delta))
 		sprite.rotation = _lean
+	_update_arm()
 	var blink: bool = invuln_left > 0 and Engine.get_process_frames() % 8 < 4
 	sprite.visible = alive and not blink
 	_overlay.visible = alive
@@ -1101,8 +1238,8 @@ func _draw_overlay() -> void:
 		_overlay.draw_line(foot * 0.3, foot, color.lerp(Color.WHITE, 0.5), 3.0)
 		_overlay.draw_arc(foot, tuning.air_kick_radius, 0.0, TAU, 16, Color(1, 1, 1, 0.25), 1.0)
 	var def: WeaponDef = current_weapon()
-	if def == null:
-		# Empty hand: a fist that shoots out along the aim when punching.
+	if def == null and (_arm == null or not _arm.visible):
+		# Empty hand without a drawn arm: a fist that shoots out along the aim when punching.
 		var fist: Vector2 = (aim * lerpf(6.0, tuning.punch_reach, _punch_anim)).round()
 		if _punch_anim > 0.0:
 			_overlay.draw_line(aim * 5.0, fist, Color(color, 0.6), 2.0)
@@ -1144,6 +1281,8 @@ func _draw_shield() -> void:
 ## name_0001.png, name_0002.png, ...). Works in exported builds too (.import/.remap).
 ## Frames are cached per folder so all players share them.
 static var _frame_cache: Dictionary = {}
+## Padded texture -> joint pixel (Vector2i, in the padded texture), for frames that have one.
+static var _joints: Dictionary = {}
 
 static func load_frames(dir: String) -> Array[Texture2D]:
 	if _frame_cache.has(dir):
@@ -1176,7 +1315,33 @@ static func _padded(tex: Texture2D) -> Texture2D:
 	var out := Image.create_empty(src.get_width() + 2, src.get_height() + 2, false, Image.FORMAT_RGBA8)
 	out.fill(Color(0, 0, 0, 0))
 	out.blit_rect(src, Rect2i(Vector2i.ZERO, src.get_size()), Vector2i(1, 1))
-	return ImageTexture.create_from_image(out)
+	# The #00ff00 joint pixel: remember where it is, then paint it the joint color.
+	var joint := Vector2i(-1, -1)
+	for y: int in out.get_height():
+		for x: int in out.get_width():
+			var c: Color = out.get_pixel(x, y)
+			if c.a > 0.5 and c.is_equal_approx(JOINT_MARKER):
+				joint = Vector2i(x, y)
+				out.set_pixel(x, y, JOINT_COLOR)
+	var result: ImageTexture = ImageTexture.create_from_image(out)
+	if joint.x >= 0:
+		_joints[result] = joint
+	return result
+
+
+func _arm_piece() -> Sprite2D:
+	var piece := Sprite2D.new()
+	piece.texture = _arm_texture
+	piece.centered = false
+	piece.region_enabled = true
+	piece.use_parent_material = true  # same outline + hit flash as the body
+	_arm.add_child(piece)
+	return piece
+
+
+## Joint pixel of a loaded frame (padded texture coords), or (-1, -1) if it has none.
+static func joint_of(tex: Texture2D) -> Vector2i:
+	return _joints.get(tex, Vector2i(-1, -1))
 
 
 ## 20x32 placeholder character, drawn pixel by pixel (faces right; flipped for left):

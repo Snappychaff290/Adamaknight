@@ -335,7 +335,7 @@ func throw_weapon(p: Player) -> void:
 		from = p.global_position  # hand is inside a wall: release from the body instead
 	# Throw speed: halved in the first half of a dodge roll, doubled in the second half.
 	var mult: float = 1.0
-	if p.action == Player.Action.ROLLING:
+	if p.roll_phase == Player.RollPhase.ROLLING:
 		var first_half: bool = p.roll_progress < p.tuning.roll_ticks * 0.5
 		mult = projectiles.roll_throw_early_mult if first_half else projectiles.roll_throw_late_mult
 	# The thrower's own velocity carries into the throw.

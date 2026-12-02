@@ -65,7 +65,7 @@ func _test_roll_shield_reflects_to_shooter() -> void:
 		var inp := _input(Vector2.LEFT)
 		inp.set_buttons(PlayerInput.ROLL, PlayerInput.ROLL if t == 0 else 0)
 		await _step(inp)
-		saw_rolling = saw_rolling or player.action == Player.Action.ROLLING
+		saw_rolling = saw_rolling or player.roll_phase == Player.RollPhase.ROLLING
 		saw_hitstop = saw_hitstop or world.hitstop_ticks > 0
 		if proj.state == Projectile.State.DEFLECTED or not proj.alive:
 			break
@@ -81,7 +81,7 @@ func _test_roll_shield_reflects_to_shooter() -> void:
 	var shooter_health: int = shooter.health
 	await _idle(90)
 	_check(shooter.health < shooter_health, "roll shield: reflected shot damages the original shooter")
-	_check(player.action == Player.Action.NONE, "roll: recovers")
+	_check(player.roll_phase == Player.RollPhase.NONE, "roll: recovers")
 
 
 ## Rolling is not immunity: with the shield on the far side, the shot hits the body.
@@ -135,7 +135,7 @@ func _test_grab_and_throw() -> void:
 	_check(proj.owner_id == player.player_id, "throw: owned by thrower")
 	_check(proj.velocity.y < 0.0 and absf(proj.velocity.x) < 0.001, "throw: goes in aim direction")
 	_check(player.held_projectile_id == -1, "throw: hand empty")
-	_check(player.action == Player.Action.ROLLING, "throw: no lockout, can roll the same tick")
+	_check(player.roll_phase == Player.RollPhase.ROLLING, "throw: no lockout, can roll the same tick")
 
 
 func _test_grab_whiff_recovery() -> void:

@@ -46,8 +46,8 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
 
 ## Scale
 Players are 20x32 art pixels (`Player.BODY_SIZE`; hurtbox 12x24, collision 14x32) on a
-640x360 screen. A full held jump peaks at about 3x player height (~96 px). Level platforms
-should sit at most ~90 px above what they're reached from (higher needs wall jumps, kicks
+640x360 screen. A full held jump peaks at about 2.7x player height (~86 px). Level platforms
+should sit at most ~80 px above what they're reached from (higher needs wall jumps, kicks
 or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for this body.
 
 ## Art
@@ -57,8 +57,17 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   with a folder per tag. Used so far (`Player.ANIM_FPS`, `_update_animation`): `idle`,
   `run` (speed follows running speed, reversed when running backward), `air` (airborne and
   not rolling), `dive` (start of a
-  ground roll, `roll_dive_ticks`; the body/shield only spin after it) and `roll` (spun by
+  ground roll, `roll_dive_ticks`; frames and a 90-degree forward tip are eased, fast then
+  slow, and the first 2 frames are stretched slightly upward) and `roll` (squashed ~15% vertically in screen space via
+  `ROLL_SQUASH` on a feet-pivot parent of the sprite; spun by
   code). Without `idle/` the code-drawn placeholder is used.
+- **Arm:** `assets/sprites/arm/arm.png` is a separate sprite drawn pointing DOWN. A
+  `#00ff00` pixel marks the shoulder joint in the arm and in each body frame; on load
+  (`_padded`) it is recorded (`Player.joint_of`) and recolored `#56515d`. The arm is pinned
+  joint-to-joint, flipped with the body and rotated toward `aim` (`_update_arm`). The arm is
+  three region sprites (shoulder part, one stretch row, fist = last `ARM_FIST_ROWS` rows): a
+  punch stretches that row so the fist shoots out to about `punch_reach`. Body
+  frames without a joint pixel hide the arm (only `idle` has joints so far).
 - Hand-drawn art is shown as drawn (not tinted). Each player is identified by a 1 px
   outline in their color (`outline_color` in `fx/hit_flash.gdshader`) plus the P-tag. Frames
   are padded by 1 px on load (`_padded`) so the outline fits even where art touches the edge.
@@ -68,14 +77,14 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   and height come from tools. The main one is gun recoil.
 - **Weapons** (`weapons/`): each type is a `WeaponDef` resource (`weapons/*.tres`), referred
   to by integer id (`Weapons.PELLET/LASER/BEAM`). Every shot can be reflected by a roll shield.
-  - **Pellet gun:** auto-fire, small catchable pellets with slight gravity, low recoil.
+  - **Pellet gun:** semi-auto (one shot per press, `cooldown_ticks` 12), 10-round clips,
+    small catchable pellets with slight gravity, low recoil.
     Pellets don't glow (`glow = false`: no light, no halo, lit only by the scene).
   - **Laser gun:** every shot must be charged (hold, release when full). Not catchable.
     Rolling doesn't cancel a charge; a full charge released during roll recovery fires as
     soon as the player can act.
-  - **Orb gun:** slow heavy physical orb: big, catchable, huge knockback, 3 shots/clip.
-    Physical damage scales with speed, so a punched-back orb (speed raised to at least
-    `punch_min_speed`) hits about 2.3x harder.
+  - **Orb gun:** slow heavy ENERGY orb: big, not catchable or punchable, huge knockback,
+    3 shots/clip. A roll shield sends it straight back to the shooter.
   - **Beam gun:** one beam per clip, then a reload. The beam is **hitscan**
     (`ProjectileManager.fire_beam`): it hits everything along its whole path the instant it
     fires and stops at walls. An active roll shield stops it and throws it back out as a
@@ -101,8 +110,12 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   (re)spawn with `GameWorld.start_weapons`. `PickupManager` spawns random guns at fixed points.
 - **Throwing a gun** (full or empty): throw velocity = aim x `weapon_throw_speed` + the
   thrower's own velocity. During a dodge roll the throw speed is halved in the first half
-  and doubled in the second half. It arcs and explodes on anything it touches (walls,
-  players, a roll shield). It can't be reflected or caught. The explosion hits everyone but
+  and doubled in the second half. It arcs and explodes on any player or roll shield it touches.
+  On walls/floors/ceilings it only explodes on a direct hit (within
+  `weapon_explode_max_angle_degrees` of head-on). A glancing hit bounces it off
+  (`weapon_bounce_restitution` / `weapon_bounce_friction`, counted in `Projectile.bounces`).
+  It explodes anyway after `weapon_max_bounces` bounces or when a bounce leaves it slower
+  than `weapon_bounce_min_speed`. It can't be reflected or caught. The explosion hits everyone but
   the thrower in `explosion_radius`, rolling or not, and **disarms** them: their gun flies
   off as a loose pickup that keeps its ammo (`PickupManager.disarm`, `loose`). Thrown guns trigger slow motion at
   `weapon_slowmo_factor` (half) strength.
@@ -126,7 +139,13 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   jump). Releasing early cuts the jump short.
 - **Dodge roll**: doesn't move the player by itself. On the ground it adds a small forward
   boost (`roll_ground_boost`); in the air the body just spins. Normal movement and jumping
-  still work during it. The body rotates in 45-degree steps (`Player.roll_angle()`), and the
+  still work during it. **Roll, grab and gun throw are independent** (`Player.roll_phase`
+  is separate from the hand `action`): none of them blocks or cancels another, and the gun
+  can be thrown at any time. A ground roll opens with a dive that tips the body forward by
+  `roll_dive_turn_degrees` (eased by `roll_dive_ease_power`); the spin continues from
+  there. A rolling body on the ground sits `roll_drop_px` lower (`Player.roll_drop()`,
+  eased in at the end of the dive and out at the end of the roll); the sprite, the shield
+  collision and the beam sweep all use it. The body rotates in 45-degree steps (`Player.roll_angle()`), and the
   back shield rotates with it. The shield only works during the roll, and only the shield
   piece blocks: a projectile touching it is reflected toward whoever fired it and the roller
   becomes its owner. A projectile touching the body still hits. There are no i-frames, so
@@ -138,8 +157,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   lockout. A projectile in range becomes HELD at the hand. Releasing grab or pressing shoot
   throws it with new ownership, with no cooldown: you can roll or shoot the same tick.
   Otherwise it is auto-thrown toward the aim at `grab_max_hold_ticks`. Time slows while
-  holding. Grabbing never slows movement. A missed grab can't act (shoot/roll/grab) during
-  its recovery.
+  holding. Grabbing never slows movement. Grab works mid-roll and you can roll while
+  holding a catch.
 - **Aim assist** (slight): aim bends toward an opponent it points within a few degrees of
   (`aim_assist_*` in PlayerTuning). It runs in the simulation, so it is deterministic.
 - **Slow motion** (`fx/slow_motion.gd`): the closer any projectile is to a player it can hit
