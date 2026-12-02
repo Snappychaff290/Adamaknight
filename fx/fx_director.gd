@@ -79,6 +79,25 @@ func setup(game_world: GameWorld, shake_camera: ShakeCamera) -> void:
 	world.player_landed.connect(_on_landed)
 	world.player_turned.connect(_on_turned)
 	world.match_won.connect(_on_match_won)
+	# Controller rumble (human gamepad players only; see Rumble).
+	world.player_hit.connect(func(id: int, _pos: Vector2, _dir: Vector2, damage: int) -> void:
+		var k: float = clampf(float(damage) / 40.0, 0.25, 1.0)
+		Rumble.player(world, id, 0.5 * k, 0.8 * k, 0.12 + 0.12 * k))
+	world.projectile_blocked.connect(func(_pos: Vector2, _dir: Vector2, id: int) -> void:
+		Rumble.player(world, id, 0.6, 0.25, 0.08))
+	world.projectile_grabbed.connect(func(_pos: Vector2, id: int) -> void:
+		Rumble.player(world, id, 0.4, 0.0, 0.06))
+	world.weapon_exploded.connect(func(pos: Vector2, _owner: int) -> void:
+		Rumble.near(world, pos, 140.0, 0.7, 1.0, 0.3))
+	world.player_killed.connect(func(victim: int, killer: int) -> void:
+		Rumble.player(world, victim, 1.0, 1.0, 0.35)
+		Rumble.player(world, killer, 0.3, 0.7, 0.2))
+	world.projectile_fired.connect(func(_pos: Vector2, _dir: Vector2, id: int, weapon_id: int) -> void:
+		var def: WeaponDef = Weapons.get_def(weapon_id)
+		if def != null and def.recoil >= 200.0:
+			Rumble.player(world, id, 0.2, 0.5, 0.08))  # heavy guns kick
+	world.player_wall_bounced.connect(func(id: int, _pos: Vector2, _dir: int, _speed: float) -> void:
+		Rumble.player(world, id, 0.5, 0.2, 0.08))
 
 
 func _ready() -> void:
@@ -172,7 +191,8 @@ func _on_weapon_exploded(pos: Vector2, owner_id: int) -> void:
 	Sparks.burst(self, pos, Vector2.UP, Color(1.0, 0.75, 0.35), 26, 180.0, 240.0, 0.5)
 	Sparks.burst(self, pos, Vector2.UP, c, 10, 180.0, 160.0, 0.4)
 	_light_flash(pos, Color(1.0, 0.75, 0.45), 3.5, 1.6, 0.25)
-	debris.add_mark(pos)
+	debris.add_blast_mark(pos, 14.0)
+	debris.add_chunks(pos, Vector2.UP, 14, 260.0, 80.0)
 	_kick(Vector2.UP, 5.0)
 	if camera != null:
 		camera.add_trauma(0.3)
@@ -271,6 +291,8 @@ func _on_hit_wall(pos: Vector2, normal: Vector2) -> void:
 	RingPop.spawn(self, pos, Color(1.0, 0.8, 0.5), 1.0, 7.0, 0.1)
 	_light_flash(pos, Color(1.0, 0.6, 0.3), 1.2, 0.4, 0.08)
 	debris.add_mark(pos)
+	if _rng.randf() < 0.5:
+		debris.add_chunks(pos + normal, normal, 1, 120.0, 60.0)
 	sfx.play("wall", _rng.randf_range(0.9, 1.1))
 
 

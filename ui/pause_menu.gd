@@ -37,7 +37,7 @@ func _ready() -> void:
 	_resume.pressed.connect(close)
 	box.add_child(_resume)
 	var restart := MenuStyle.button("RESTART MATCH")
-	restart.pressed.connect(GameSession.start_match)
+	restart.pressed.connect(GameSession.restart)
 	box.add_child(restart)
 	var menu := MenuStyle.button("MAIN MENU")
 	menu.pressed.connect(GameSession.go_to_menu)

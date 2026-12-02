@@ -16,7 +16,8 @@ var view: PixelView
 
 
 func _ready() -> void:
-	var level_def: LevelDef = GameSession.current_level()
+	var training: bool = GameSession.training
+	var level_def: LevelDef = LevelLibrary.training() if training else GameSession.current_level()
 	view = PixelView.new()
 	view.name = "PixelView"
 	add_child(view)
@@ -37,6 +38,7 @@ func _ready() -> void:
 	world.name = "World"
 	world.kills_to_win = GameSession.kills_to_win
 	world.kill_y = level_def.size.y + 200.0
+	_apply_mode(level_def, training)
 	stage.add_child(world)
 
 	var level := LevelGeometry.new()
@@ -45,17 +47,23 @@ func _ready() -> void:
 	world.add_child(level)
 	_add_torches(stage, level_def.torches)
 
-	world.pickups.set_points(level_def.pickup_points)
+	var pickup_points: Array[Vector2] = []
+	if _items_on(training):
+		pickup_points = level_def.pickup_points
+	world.pickups.set_points(pickup_points)
 	world.spawn_points = level_def.spawn_points
 	# One player per active setup slot (Smash-style: HUMAN with a device, or AI).
+	# Training: P1's slot only, always human.
 	var slots: Array[int] = GameSession.active_slots()
+	if training:
+		slots = [0] as Array[int]
 	Palette.set_player_slots(slots)
 	for i: int in slots.size():
 		var slot: int = slots[i]
 		var p := Player.new()
 		p.setup(i, Palette.slot_color(slot), world.spawn_points[i % world.spawn_points.size()], player_tuning)
 		world.add_player(p)
-		if GameSession.slot_kinds[slot] == GameSession.SlotKind.AI:
+		if GameSession.slot_kinds[slot] == GameSession.SlotKind.AI and not training:
 			world.set_bot(i, true)
 		else:
 			world.set_device(i, GameSession.slot_devices[slot])
@@ -96,7 +104,61 @@ func _ready() -> void:
 	var debug := DebugOverlay.new()
 	debug.setup(world)
 	add_child(debug)
+	if training:
+		var panel := TrainingPanel.new()
+		panel.setup(world)
+		add_child(panel)
 	world.begin_countdown()
+
+
+## Match rules from the setup (mode, items) or the training room. Must run before the
+## world is added to the tree / players are added (start loadouts, lives).
+func _apply_mode(level_def: LevelDef, training: bool) -> void:
+	var mode: int = GameSession.mode
+	if training:
+		world.kills_to_win = 0
+		world.turrets.set_turrets(level_def.turret_points, level_def.turret_kinds)
+		var training_grenades: Array[int] = [Throwables.FRAG]
+		world.start_throwables = training_grenades
+		return
+	var allowed: Array[int] = []
+	for item: int in GameSession.item_enabled.size():
+		if GameSession.item_enabled[item]:
+			allowed.append(item)
+	var mult: float = GameSession.FREQUENCY_MULTS[GameSession.item_frequency]
+	world.pickups.respawn_ticks = roundi(world.pickups.respawn_ticks * maxf(mult, 0.1))
+	match mode:
+		GameSession.MatchMode.STOCK:
+			world.kills_to_win = 0
+			world.stock_lives = GameSession.stock_lives
+		GameSession.MatchMode.REFLECT:
+			var none: Array[int] = []
+			world.start_weapons = none
+			world.start_throwables = none
+			allowed.clear()
+			world.reflect_perpendicular = true
+			var layout: Array = level_def.reflect_turrets()
+			world.turrets.set_turrets(layout[0], layout[1])
+		GameSession.MatchMode.GRENADES:
+			var none: Array[int] = []
+			var grenades: Array[int] = [Throwables.FRAG, Throwables.STICK, Throwables.FRAG]
+			world.start_weapons = none
+			world.start_throwables = grenades
+			var only_grenades: Array[int] = []
+			for item: int in allowed:
+				if PickupManager.is_throwable(item):
+					only_grenades.append(item)
+			if only_grenades.is_empty():
+				only_grenades.append(Weapons.COUNT + Throwables.FRAG)
+				only_grenades.append(Weapons.COUNT + Throwables.STICK)
+			allowed = only_grenades
+			world.pickups.respawn_ticks = mini(world.pickups.respawn_ticks, 200)
+	world.pickups.allowed_items = allowed
+
+
+func _items_on(training: bool) -> bool:
+	return training or GameSession.FREQUENCY_MULTS[GameSession.item_frequency] > 0.0 \
+		or GameSession.mode == GameSession.MatchMode.GRENADES
 
 
 ## Debug keys. F1: toggle AI control of the second player.

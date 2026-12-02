@@ -31,6 +31,13 @@ var _backdrop: LevelPreview
 var _page_main: Control
 var _page_levels: Control
 var _page_controls: Control
+## Item toggles + spawn frequency.
+var _page_items: Control
+var _mode_button: Button
+var _items_button: Button
+var _item_buttons: Array[Button] = []
+var _frequency_button: Button
+var _items_back: Button
 var _preview: LevelPreview
 var _level_name: Label
 var _level_description: Label
@@ -66,6 +73,7 @@ func _ready() -> void:
 	_page_setup = _build_setup_page()
 	_page_levels = _build_level_page()
 	_page_controls = _build_controls_page()
+	_page_items = _build_items_page()
 	if GameSession.menu_start_page == "levels":
 		_show_page(_page_levels)
 	else:
@@ -98,6 +106,9 @@ func _build_main_page() -> Control:
 	_first_main_button = MenuStyle.button("PLAY")
 	_first_main_button.pressed.connect(func() -> void: _show_page(_page_setup))
 	box.add_child(_first_main_button)
+	var training := MenuStyle.button("TRAINING")
+	training.pressed.connect(GameSession.start_training)
+	box.add_child(training)
 	var controls := MenuStyle.button("CONTROLS")
 	controls.pressed.connect(func() -> void: _show_page(_page_controls))
 	box.add_child(controls)
@@ -201,31 +212,96 @@ func _build_setup_page() -> Control:
 		box.add_child(helmet_button)
 		_helmet_buttons.append(helmet_button)
 
+	# Match rules (left) and navigation (right).
 	var column := VBoxContainer.new()
 	column.position = Vector2(40, 264)
-	column.add_theme_constant_override("separation", 5)
+	column.add_theme_constant_override("separation", 4)
 	page.add_child(column)
+	_mode_button = MenuStyle.button("", 170.0)
+	_mode_button.pressed.connect(_cycle_mode)
+	column.add_child(_mode_button)
 	_goal_button = MenuStyle.button("", 170.0)
 	_goal_button.pressed.connect(_cycle_goal)
 	column.add_child(_goal_button)
-	_setup_continue = MenuStyle.button("CHOOSE LEVEL", 170.0)
+	_items_button = MenuStyle.button("ITEMS...", 170.0)
+	_items_button.pressed.connect(func() -> void: _show_page(_page_items))
+	column.add_child(_items_button)
+	var nav := VBoxContainer.new()
+	nav.position = Vector2(220, 264)
+	nav.add_theme_constant_override("separation", 4)
+	page.add_child(nav)
+	_setup_continue = MenuStyle.button("CHOOSE LEVEL", 150.0)
 	_setup_continue.pressed.connect(func() -> void: _show_page(_page_levels))
-	column.add_child(_setup_continue)
-	var back := MenuStyle.button("BACK", 170.0)
+	nav.add_child(_setup_continue)
+	var back := MenuStyle.button("BACK", 150.0)
 	back.pressed.connect(func() -> void: _show_page(_page_main))
-	column.add_child(back)
+	nav.add_child(back)
 
 	_setup_warning = MenuStyle.label("", 8, MenuStyle.ACCENT)
-	_setup_warning.position = Vector2(230, 268)
-	_setup_warning.size = Vector2(370, 60)
+	_setup_warning.position = Vector2(384, 264)
+	_setup_warning.size = Vector2(216, 64)
 	_setup_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	page.add_child(_setup_warning)
-	var help := MenuStyle.label("Press a slot's type to cycle HUMAN / AI / OFF, its input to pick a device, COLOR and HELM for the look.\nTwo keyboard players: one on KEYBOARD + MOUSE, one on KEYBOARD (ARROWS).", 8, MenuStyle.DIM)
-	help.position = Vector2(40, 334)
-	help.size = Vector2(560, 30)
+	var help := MenuStyle.label("Type: HUMAN / AI / OFF. Input: device. COLOR / HELM: look. Two keyboards: KEYBOARD + MOUSE and KEYBOARD (ARROWS).", 8, MenuStyle.DIM)
+	help.position = Vector2(40, 336)
+	help.size = Vector2(560, 20)
+	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	page.add_child(help)
 	_refresh_setup()
 	return page
+
+
+## Which items can spawn, and how often.
+func _build_items_page() -> Control:
+	var page := Control.new()
+	page.size = VIEW
+	add_child(page)
+	var heading := MenuStyle.label("ITEMS", 16, MenuStyle.ACCENT)
+	heading.position = Vector2(40, 24)
+	page.add_child(heading)
+	var column := VBoxContainer.new()
+	column.position = Vector2(40, 64)
+	column.add_theme_constant_override("separation", 4)
+	page.add_child(column)
+	_frequency_button = MenuStyle.button("", 200.0)
+	_frequency_button.pressed.connect(_cycle_frequency)
+	column.add_child(_frequency_button)
+	column.add_child(MenuStyle.label("Press an item to turn it on / off.", 8, MenuStyle.DIM))
+	for item: int in GameSession.item_enabled.size():
+		var b := MenuStyle.button("", 200.0)
+		b.pressed.connect(_toggle_item.bind(item))
+		column.add_child(b)
+		_item_buttons.append(b)
+	column.add_child(MenuStyle.label("", 4))
+	_items_back = MenuStyle.button("BACK", 200.0)
+	_items_back.pressed.connect(func() -> void: _show_page(_page_setup))
+	column.add_child(_items_back)
+	_refresh_items()
+	return page
+
+
+func _refresh_items() -> void:
+	_frequency_button.text = "SPAWN RATE:  %s" % GameSession.FREQUENCY_NAMES[GameSession.item_frequency]
+	for item: int in _item_buttons.size():
+		var on: bool = GameSession.item_enabled[item]
+		var kind: String = "GRENADE" if PickupManager.is_throwable(item) else "GUN"
+		_item_buttons[item].text = "%s %s:  %s" % [PickupManager.item_name(item), kind, "ON" if on else "OFF"]
+		_item_buttons[item].add_theme_color_override("font_color", PickupManager.item_color(item) if on else MenuStyle.DIM)
+
+
+func _toggle_item(item: int) -> void:
+	GameSession.item_enabled[item] = not GameSession.item_enabled[item]
+	_refresh_items()
+
+
+func _cycle_frequency() -> void:
+	GameSession.item_frequency = (GameSession.item_frequency + 1) % GameSession.FREQUENCY_NAMES.size()
+	_refresh_items()
+
+
+func _cycle_mode() -> void:
+	GameSession.mode = (GameSession.mode + 1) % GameSession.MODE_NAMES.size()
+	_refresh_setup()
 
 
 func _build_controls_page() -> Control:
@@ -254,6 +330,7 @@ func _show_page(page: Control) -> void:
 	_page_setup.visible = page == _page_setup
 	_page_levels.visible = page == _page_levels
 	_page_controls.visible = page == _page_controls
+	_page_items.visible = page == _page_items
 	if page == _page_main:
 		_first_main_button.grab_focus()
 	elif page == _page_setup:
@@ -261,6 +338,9 @@ func _show_page(page: Control) -> void:
 		_kind_buttons[0].grab_focus()
 	elif page == _page_levels:
 		_first_level_button.grab_focus()
+	elif page == _page_items:
+		_refresh_items()
+		_frequency_button.grab_focus()
 	else:
 		_controls_back.grab_focus()
 
@@ -268,7 +348,7 @@ func _show_page(page: Control) -> void:
 ## Esc / B goes back one page.
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_cancel") and not _page_main.visible:
-		_show_page(_page_setup if _page_levels.visible else _page_main)
+		_show_page(_page_setup if (_page_levels.visible or _page_items.visible) else _page_main)
 		get_viewport().set_input_as_handled()
 
 
@@ -309,6 +389,11 @@ func _cycle_helmet(slot: int) -> void:
 
 
 func _cycle_goal() -> void:
+	if GameSession.mode == GameSession.MatchMode.STOCK:
+		var lives: Array = GameSession.STOCK_CHOICES
+		GameSession.stock_lives = lives[(lives.find(GameSession.stock_lives) + 1) % lives.size()]
+		_refresh_setup()
+		return
 	var goals: Array = GameSession.KILL_GOALS
 	var at: int = goals.find(GameSession.kills_to_win)
 	GameSession.kills_to_win = goals[(at + 1) % goals.size()]
@@ -361,3 +446,9 @@ func _refresh_setup() -> void:
 	_setup_warning.text = "\n".join(warnings)
 	var goal: int = GameSession.kills_to_win
 	_goal_button.text = "FIRST TO:  %s" % ("ENDLESS" if goal <= 0 else "%d KILLS" % goal)
+	var mode: int = GameSession.mode
+	_mode_button.text = "MODE:  %s" % GameSession.MODE_NAMES[mode]
+	if mode == GameSession.MatchMode.STOCK:
+		_goal_button.text = "LIVES:  %d" % GameSession.stock_lives
+	_items_button.disabled = mode == GameSession.MatchMode.REFLECT
+	_items_button.text = "ITEMS:  NONE (TURRETS)" if mode == GameSession.MatchMode.REFLECT else "ITEMS..."

@@ -139,7 +139,7 @@ func spawn(owner_id: int, pos: Vector2, vel: Vector2, damage: int) -> Projectile
 	p.damage = damage
 	p.radius = projectile_radius
 	p.original_owner_id = owner_id
-	_roll_slowmo(p)
+	_roll_slowmo(p, damage)
 	projectiles.append(p)
 	add_child(p)
 	return p
@@ -169,7 +169,7 @@ func spawn_from_weapon(weapon_id: int, owner_id: int, pos: Vector2, dir: Vector2
 	p.lifetime_ticks = def.lifetime_ticks
 	p.beam_length = def.beam_length
 	p.glow = def.glow
-	_roll_slowmo(p)
+	_roll_slowmo(p, def.shot_damage)
 	projectiles.append(p)
 	add_child(p)
 	return p
@@ -190,7 +190,7 @@ func spawn_thrown_weapon(weapon_id: int, owner_id: int, pos: Vector2, throw_velo
 	p.gravity = weapon_throw_gravity
 	p.catchable = false
 	p.slowmo_factor = weapon_slowmo_factor
-	_roll_slowmo(p)
+	_roll_slowmo(p, explosion_damage)
 	projectiles.append(p)
 	add_child(p)
 	return p
@@ -220,15 +220,16 @@ func spawn_grenade(throwable_id: int, owner_id: int, pos: Vector2, throw_velocit
 	return p
 
 
-## With more than two players not every projectile slows time: each one gets a chance
-## when it is created (2 players: always, 3: 2/3, 4: 1/3). Uses the seeded RNG, so it is
-## deterministic. A projectile that loses the roll never triggers slow motion.
-func slowmo_chance() -> float:
-	return clampf((5.0 - world.players.size()) / 3.0, 0.0, 1.0)
+## Not every projectile slows time: each one gets a chance when it is created, equal to
+## its damage / 100 (50 damage = 50%, 100+ = always). Thrown guns use their explosion
+## damage. Uses the seeded RNG, so it is deterministic. A projectile that loses the roll
+## never triggers slow motion.
+func slowmo_chance(damage: int) -> float:
+	return clampf(float(damage) / 100.0, 0.0, 1.0)
 
 
-func _roll_slowmo(p: Projectile) -> void:
-	if world.rng.randf() >= slowmo_chance():
+func _roll_slowmo(p: Projectile, damage: int) -> void:
+	if world.rng.randf() >= slowmo_chance(damage):
 		p.slowmo_factor = 0.0
 
 
@@ -313,6 +314,14 @@ func _tick_one(p: Projectile, players: Array[Player]) -> void:
 			if not p.alive:
 				return
 
+	# Player-owned shots can hit turrets.
+	if not thrown and p.owner_id >= 0 and world.turrets != null:
+		var turret: int = world.turrets.hit_index(from, to, p.radius)
+		if turret >= 0:
+			p.alive = false
+			p.position = to
+			world.turrets.on_hit(turret, p.owner_id)
+			return
 	p.position = to
 	if not wall.is_empty():
 		if thrown:
@@ -399,8 +408,12 @@ func _tick_grenade(p: Projectile, players: Array[Player]) -> void:
 func _grenade_bat(p: Projectile, pl: Player, contact: Vector2) -> void:
 	var thrower: Player = world.get_player(p.owner_id)
 	var dir: Vector2 = -p.velocity.normalized()
-	if thrower != null and thrower.alive:
+	if world.reflect_perpendicular:
+		dir = pl.shield_normal()
+	elif thrower != null and thrower.alive:
 		dir = (thrower.global_position - contact).normalized()
+	elif p.source_pos != Vector2.INF:
+		dir = (p.source_pos - contact).normalized()
 	var speed: float = maxf(p.velocity.length() * grenade_bat_speed_mult, grenade_roll_throw_speed)
 	p.velocity = dir * speed + Vector2(0, -60.0)
 	p.position = contact
@@ -557,8 +570,12 @@ func _shield_reflect(p: Projectile, pl: Player, contact: Vector2) -> void:
 	var speed: float = p.velocity.length() * pl.tuning.shield_reflect_speed_mult
 	var shooter: Player = world.get_player(p.owner_id)
 	var dir: Vector2
-	if shooter != null and shooter.alive:
+	if world.reflect_perpendicular:
+		dir = pl.shield_normal()  # REFLECT mode: straight out of the shield's face
+	elif shooter != null and shooter.alive:
 		dir = (shooter.global_position - contact).normalized()
+	elif p.source_pos != Vector2.INF:
+		dir = (p.source_pos - contact).normalized()  # back at the turret
 	else:
 		dir = -p.velocity.normalized()
 	if dir.length_squared() < 0.0001:

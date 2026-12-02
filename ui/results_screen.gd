@@ -63,7 +63,7 @@ func _show(winner_id: int) -> void:
 	box.add_theme_constant_override("separation", 6)
 	_root.add_child(box)
 	_rematch = MenuStyle.button("REMATCH")
-	_rematch.pressed.connect(GameSession.start_match)
+	_rematch.pressed.connect(GameSession.restart)
 	box.add_child(_rematch)
 	var level := MenuStyle.button("CHANGE LEVEL")
 	level.pressed.connect(GameSession.go_to_level_select)

@@ -193,8 +193,7 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   becomes its owner. A projectile touching the body still hits. There are no i-frames, so
   the roll has to be timed so the shield turns into the shot. The sprite and the collision
   share `roll_angle()`, so what's drawn is exactly what blocks. Holding roll in mid-air keeps
-  flipping loop after loop (`roll_hold_chain`), and gravity is reduced while flipping in the
-  air (`roll_air_gravity_mult`).
+  flipping loop after loop (`roll_hold_chain`). Rolling never changes gravity.
 - **Grab**: an instantaneous single-tick catch check (`grab_active_ticks` = 1) with no whiff
   lockout. A projectile in range becomes HELD at the hand. Releasing grab or pressing shoot
   throws it with new ownership, with no cooldown: you can roll or shoot the same tick.
@@ -205,9 +204,10 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   (`aim_assist_*` in PlayerTuning). It runs in the simulation, so it is deterministic.
 - **Slow motion** (`fx/slow_motion.gd`): the closer any projectile is to a player it can hit
   (whatever its direction), the slower time runs, down to nearly a standstill (`min_scale`)
-  inside `full_slow_radius`. With 3+ players each projectile only has a chance to slow
-  time, rolled once at spawn with the seeded RNG (3 players 2/3, 4 players 1/3;
-  `ProjectileManager.slowmo_chance`). A grab attempt never triggers it. A successful catch slows time to
+  inside `full_slow_radius`. Each projectile only has a chance to slow time, rolled once
+  at spawn with the seeded RNG: its damage / 100 (50 damage = 50%, 100+ = always; thrown
+  guns use their explosion damage; `ProjectileManager.slowmo_chance`). Grenades and
+  beams never trigger it. A grab attempt never triggers it. A successful catch slows time to
   `catch_scale` while the player holds the shot (aim window). At `grab_max_hold_ticks` the
   shot is auto-thrown toward the aim and time returns to normal. A safety valve (`max_slow_seconds`) stops a hovering projectile
   from stalling the game. It sets `GameWorld.time_scale`, which only paces how often `step()`
@@ -330,6 +330,36 @@ Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core
   and scales it to fill the layout, so sprites, lines and particles all stay on the same
   chunky pixel grid at every zoom, drawn as crisp as the screen allows. In a match, world
   nodes go under `view.viewport`; HUD and menus stay outside it.
+- **Match modes** (`GameSession.mode`, MODE button in setup; applied in
+  `arena.gd._apply_mode`): KILLS (first to N), STOCK (`GameWorld.stock_lives` /
+  `lives`; out of lives = `Player.eliminated`, never respawns; last one left wins),
+  REFLECT (shields reflect perpendicular to the shield, `GameWorld.reflect_perpendicular`,
+  so you aim reflects with the roll; no guns, grenades or items; `TurretManager` turrets fire at everyone; level
+  `turret_points` or `LevelDef.reflect_turrets()` defaults), GRENADES (start with 3
+  grenades, only grenade pickups, faster respawn).
+- **Items page** (ITEMS... in setup): each gun/grenade on or off
+  (`GameSession.item_enabled`, indexed by pickup item id) and SPAWN RATE OFF / LOW /
+  NORMAL / HIGH (`FREQUENCY_MULTS` scales `PickupManager.respawn_ticks`; OFF = no
+  pickups). `PickupManager.allowed_items` holds what may spawn.
+- **Turrets** (`projectiles/turret_manager.gd`, sim state in `GameWorld.turrets`):
+  SHOOTER fires energy shots, LOBBER lobs frags, at a random living player, telegraphed by
+  a glowing eye and arc. Their shots have owner -1 and `Projectile.source_pos`, so a roll
+  shield sends them back at the turret. A player's shot hitting a turret stuns it
+  (`turret_hit`).
+- **Training room** (main menu TRAINING, `GameSession.start_training`,
+  `LevelLibrary.training()`, not in the level select): P1 alone vs 2 shooter turrets and a
+  lobber, endless, with practice counters and rotating tips (`ui/training_panel.gd`).
+  `GameSession.restart()` restarts a match or the training room.
+- Levels: CROSSFIRE, THE SHAFT, RUNWAY, SPEEDWAY (wide), THE TOWER (640x1080, camera
+  follows vertically), THE GAP (no floor in the middle: falling = death), THE BOX (tight).
+- **Rumble** (`fx/rumble.gd`, hooked up in `FxDirector.setup`): human gamepad players
+  feel hits (scaled by damage), reflects, catches, nearby explosions, kills/deaths, heavy
+  gun shots and wall bounces. `Rumble.strength` = 0 turns it off.
+- **Kill moment** (`Hud`): a slash in the killer's color across the victim's position
+  (real time, through the kill freeze), and the killer's HUD name pops.
+- **Debris persists** for the whole round (`Debris`): bullet marks, blast scorches,
+  shell casings and stone rubble chunks (from explosions and wall hits) bounce, settle on
+  floors and stay (`mark_lifetime` / `casing_lifetime` 0 = forever, capped by `max_*`).
 - `PauseMenu` (Esc / Start) pauses the tree and offers Resume / Restart / Main Menu.
 - Menus are built in code with `MenuStyle` widgets and use Godot's built-in `ui_*` actions
   for keyboard/gamepad navigation (this is UI input, not gameplay input).

@@ -21,6 +21,11 @@ signal player_disarmed(player_id: int, pos: Vector2)
 signal weapon_picked_up(player_id: int, pos: Vector2, weapon_id: int)
 signal weapon_switched(player_id: int)
 signal grenade_bounced(pos: Vector2, normal: Vector2)
+signal turret_fired(pos: Vector2, dir: Vector2)
+## A player's shot hit turret `index`.
+signal turret_hit(index: int, pos: Vector2, player_id: int)
+## Stock mode: `player_id` lost their last life.
+signal player_eliminated(player_id: int)
 signal weapon_reload_started(player_id: int)
 ## Pulled the trigger on a completely empty weapon.
 signal weapon_dry_fired(player_id: int)
@@ -73,6 +78,12 @@ signal match_finished(winner_id: int)
 @export var start_throwables: Array[int] = [Throwables.FRAG]
 ## Players below this y die (fell out of the level).
 @export var kill_y: float = 1000.0
+## Stock mode: lives per player (0 = off; then kills_to_win decides the match). The last
+## player with lives left wins.
+@export var stock_lives: int = 0
+## REFLECT mode: a roll shield sends shots (and grenades) straight out from its face
+## (`Player.shield_normal()`) instead of back toward whoever fired them.
+@export var reflect_perpendicular: bool = false
 
 # --- Simulation state ---
 var tick: int = 0
@@ -91,11 +102,14 @@ var stat_kills: Array[int] = []
 var stat_deaths: Array[int] = []
 var stat_damage: Array[int] = []
 var stat_best_chain: Array[int] = []
+## Stock mode: lives left per player (simulation state).
+var lives: Array[int] = []
 var players: Array[Player] = []
 var scores: Array[int] = []
 var rng := RandomNumberGenerator.new()
 var projectiles: ProjectileManager
 var pickups: PickupManager
+var turrets: TurretManager
 
 ## Simulation pacing: sim ticks per physics frame (1 = normal speed, 0.05 = nearly
 ## frozen). Set by SlowMotion. This only changes WHEN step() runs in real time, never what
@@ -125,6 +139,9 @@ func _init() -> void:
 	pickups = PickupManager.new()
 	pickups.name = "Pickups"
 	pickups.world = self
+	turrets = TurretManager.new()
+	turrets.name = "Turrets"
+	turrets.world = self
 
 
 func _ready() -> void:
@@ -132,6 +149,7 @@ func _ready() -> void:
 	time_scale = normal_time_scale
 	player_hit.connect(_record_damage)
 	add_child(pickups)
+	add_child(turrets)
 	add_child(projectiles)
 
 
@@ -142,6 +160,7 @@ func add_player(p: Player) -> void:
 	stat_deaths.append(0)
 	stat_damage.append(0)
 	stat_best_chain.append(0)
+	lives.append(stock_lives)
 	_carried.append(PlayerInput.new())
 	add_child(p)
 	p.reset_loadout(start_weapons, start_throwables)
@@ -259,6 +278,8 @@ func step(inputs: Array[PlayerInput]) -> void:
 		inp.merge_presses_from(_carried[i])
 		_carried[i].clear_presses()
 		players[i].simulate(inp, self)
+	if not counting_down:
+		turrets.tick(players)
 	projectiles.tick(players)
 	pickups.tick(players)
 	for p: Player in players:
@@ -383,6 +404,21 @@ func kill_player(p: Player) -> void:
 		stat_kills[killer] += 1
 	player_died.emit(p.player_id, death_pos)
 	player_killed.emit(p.player_id, killer)
+	if stock_lives > 0:
+		lives[p.player_id] = maxi(lives[p.player_id] - 1, 0)
+		if lives[p.player_id] == 0:
+			p.eliminated = true
+			player_eliminated.emit(p.player_id)
+		if match_winner < 0:
+			var left: Array[int] = []
+			for other: Player in players:
+				if not other.eliminated:
+					left.append(other.player_id)
+			if left.size() <= 1 and players.size() > 1:
+				match_winner = left[0] if left.size() == 1 else (killer if killer >= 0 else 0)
+				results_delay_left = results_delay_ticks
+				match_won.emit(match_winner)
+		return
 	if kills_to_win > 0 and match_winner < 0:
 		for i: int in scores.size():
 			if scores[i] >= kills_to_win:

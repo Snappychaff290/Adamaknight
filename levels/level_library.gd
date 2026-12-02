@@ -11,7 +11,8 @@ static var _levels: Array[LevelDef] = []
 
 static func all() -> Array[LevelDef]:
 	if _levels.is_empty():
-		_levels = [_make_crossfire(), _make_shaft(), _make_runway(), _make_speedway()]
+		_levels = [_make_crossfire(), _make_shaft(), _make_runway(), _make_speedway(),
+			_make_tower(), _make_gap(), _make_box()]
 	return _levels
 
 
@@ -34,6 +35,108 @@ static func _shell(level_size: Vector2 = SIZE) -> Array[Rect2]:
 		Rect2(0, 0, 10, h),
 		Rect2(w - 10, 0, 10, h),
 	]
+
+
+## The training room (not in the level select): walls for wall-bounce practice, platforms
+## to practice on, two turrets that shoot and one that lobs grenades.
+static func training() -> LevelDef:
+	var l := LevelDef.new()
+	l.display_name = "TRAINING"
+	l.description = "Practice reflects, catches and wall bounces against turrets."
+	l.solids = _shell()
+	var extra: Array[Rect2] = [
+		Rect2(10, 180, 40, 8),
+		Rect2(590, 180, 40, 8),
+		Rect2(250, 260, 140, 8),
+		Rect2(140, 200, 60, 8),
+		Rect2(440, 200, 60, 8),
+	]
+	l.solids.append_array(extra)
+	l.spawn_points = [Vector2(320, 320)]
+	l.pickup_points = [Vector2(320, 251), Vector2(170, 191), Vector2(470, 191)]
+	l.torches = [Vector2(40, 330), Vector2(600, 330)]
+	l.turret_points = [Vector2(60, 60), Vector2(580, 60), Vector2(320, 26)]
+	l.turret_kinds = [TurretManager.Kind.SHOOTER, TurretManager.Kind.SHOOTER, TurretManager.Kind.LOBBER]
+	return l
+
+
+## Three screens tall: climb with wall jumps, kicks and recoil. The camera follows.
+static func _make_tower() -> LevelDef:
+	var l := LevelDef.new()
+	l.display_name = "THE TOWER"
+	l.description = "Three screens tall. Climb with wall jumps, kicks and recoil."
+	l.size = Vector2(640, 1080)
+	l.solids = _shell(l.size)
+	var extra: Array[Rect2] = [
+		Rect2(80, 980, 140, 8), Rect2(420, 980, 140, 8),
+		Rect2(250, 900, 140, 8),
+		Rect2(40, 820, 120, 8), Rect2(480, 820, 120, 8),
+		Rect2(200, 740, 60, 8), Rect2(380, 740, 60, 8),
+		Rect2(300, 620, 14, 120),   # central pillar to bounce off
+		Rect2(60, 660, 100, 8), Rect2(480, 660, 100, 8),
+		Rect2(220, 560, 200, 8),
+		Rect2(40, 480, 90, 8), Rect2(510, 480, 90, 8),
+		Rect2(250, 400, 140, 8),
+		Rect2(110, 320, 80, 8), Rect2(450, 320, 80, 8),
+		Rect2(280, 230, 80, 8),
+		Rect2(60, 160, 100, 8), Rect2(480, 160, 100, 8),
+		Rect2(250, 90, 140, 8),
+	]
+	l.solids.append_array(extra)
+	l.spawn_points = [Vector2(100, 1040), Vector2(540, 1040), Vector2(320, 880), Vector2(320, 540), Vector2(320, 380)]
+	l.pickup_points = [Vector2(320, 891), Vector2(110, 651), Vector2(530, 651), Vector2(320, 551),
+		Vector2(320, 391), Vector2(320, 221), Vector2(320, 81)]
+	l.torches = [Vector2(40, 1050), Vector2(600, 1050), Vector2(320, 560), Vector2(320, 90)]
+	return l
+
+
+## No floor in the middle: fall and you're out. Floating stepping stones over the gap.
+static func _make_gap() -> LevelDef:
+	var l := LevelDef.new()
+	l.display_name = "THE GAP"
+	l.description = "No floor in the middle. Fall in and you're out. Recoil and kicks save you."
+	var w: float = SIZE.x
+	var h: float = SIZE.y
+	l.solids = [
+		Rect2(0, h - 20, 200, 20),      # left floor
+		Rect2(w - 200, h - 20, 200, 20),  # right floor
+		Rect2(0, 0, w, 10),
+		Rect2(0, 0, 10, h),
+		Rect2(w - 10, 0, 10, h),
+	]
+	var extra: Array[Rect2] = [
+		Rect2(255, 290, 40, 8), Rect2(345, 290, 40, 8),
+		Rect2(290, 210, 60, 8),
+		Rect2(60, 240, 80, 8), Rect2(500, 240, 80, 8),
+		Rect2(160, 160, 60, 8), Rect2(420, 160, 60, 8),
+		Rect2(300, 110, 40, 8),
+	]
+	l.solids.append_array(extra)
+	l.spawn_points = [Vector2(80, 320), Vector2(560, 320), Vector2(100, 220), Vector2(540, 220)]
+	l.pickup_points = [Vector2(320, 201), Vector2(100, 231), Vector2(540, 231), Vector2(320, 101)]
+	l.torches = [Vector2(30, 330), Vector2(610, 330), Vector2(320, 210)]
+	return l
+
+
+## A small closed box: no room to run, made for punches and point-blank reflects.
+static func _make_box() -> LevelDef:
+	var l := LevelDef.new()
+	l.display_name = "THE BOX"
+	l.description = "Tight quarters. Fists, point-blank reflects and grenade panic."
+	var w: float = SIZE.x
+	var h: float = SIZE.y
+	l.solids = [
+		Rect2(0, h - 70, w, 70),       # thick floor
+		Rect2(0, 0, w, 80),           # thick ceiling
+		Rect2(0, 0, 150, h),          # thick walls
+		Rect2(w - 150, 0, 150, h),
+		Rect2(270, 220, 100, 8),      # one platform in the middle
+		Rect2(150, 180, 30, 8), Rect2(w - 180, 180, 30, 8),  # wall ledges
+	]
+	l.spawn_points = [Vector2(190, 270), Vector2(450, 270), Vector2(320, 200), Vector2(320, 270)]
+	l.pickup_points = [Vector2(320, 211), Vector2(200, 281), Vector2(440, 281)]
+	l.torches = [Vector2(160, 280), Vector2(480, 280)]
+	return l
 
 
 ## The original arena: symmetric platforms around a center cover block.

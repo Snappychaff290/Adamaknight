@@ -72,6 +72,8 @@ var spawn_position: Vector2 = Vector2.ZERO
 # --- Simulation state ---
 var health: int = 0
 var alive: bool = true
+## Stock mode: out of lives, never respawns.
+var eliminated: bool = false
 var facing: int = 1
 var aim: Vector2 = Vector2.RIGHT
 var action: Action = Action.NONE
@@ -223,6 +225,8 @@ func begin_tick() -> void:
 func simulate(input: PlayerInput, world: GameWorld) -> void:
 	_anim_speed = world.time_scale / maxf(world.normal_time_scale, 0.01)
 	if not alive:
+		if eliminated:
+			return
 		respawn_left -= 1
 		if respawn_left <= 0:
 			world.respawn_player(self)
@@ -454,9 +458,6 @@ func _update_movement(input: PlayerInput, can_control: bool, world: GameWorld) -
 			jump_hold_left -= 1
 		else:
 			jump_hold_left = 0
-	# Flipping in the air slightly lowers gravity.
-	if roll_phase == RollPhase.ROLLING and not on_floor:
-		hold_mult *= tuning.roll_air_gravity_mult
 	_apply_gravity(hold_mult)
 
 	# Wall slide: holding into a wall while falling caps the fall speed.
@@ -745,6 +746,9 @@ func reset_loadout(ids: Array[int], grenades: Array[int] = []) -> void:
 	charge = 0
 	for weapon_id: int in ids:
 		give_weapon(weapon_id)
+	# Spawn holding the gun; with no gun but grenades, a grenade.
+	if weapon_ids.is_empty() and not throwables.is_empty():
+		equipped = Equip.THROWABLE
 
 
 ## True when the gun in hand has no rounds and no clips left (only good for throwing).

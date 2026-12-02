@@ -14,8 +14,15 @@ extends Node2D
 @export var first_spawn_ticks: int = 90
 ## Distance from the player's center at which a pickup is collected.
 @export var pickup_radius: float = 22.0
-## Chance that a point spawns a grenade instead of a gun.
+## Chance that a point spawns a grenade instead of a gun (when both are allowed).
 @export_range(0.0, 1.0) var throwable_chance: float = 0.35
+## Items that may spawn (item ids, see above). Empty = nothing spawns. Set from match setup.
+var allowed_items: Array[int] = []
+
+
+func _init() -> void:
+	for item: int in Weapons.COUNT + Throwables.COUNT:
+		allowed_items.append(item)
 
 ## Loose weapons: ticks before they can be picked up, and before they vanish.
 @export var loose_pickup_delay_ticks: int = 40
@@ -55,10 +62,9 @@ func tick(players: Array[Player]) -> void:
 		if point_weapon[i] < 0:
 			point_timer[i] -= 1
 			if point_timer[i] <= 0:
-				if world.rng.randf() < throwable_chance:
-					point_weapon[i] = Weapons.COUNT + world.rng.randi_range(0, Throwables.COUNT - 1)
-				else:
-					point_weapon[i] = world.rng.randi_range(0, Weapons.COUNT - 1)
+				point_weapon[i] = _random_item()
+				if point_weapon[i] < 0:
+					point_timer[i] = respawn_ticks
 			continue
 		for p: Player in players:
 			if not p.alive or p.global_position.distance_to(points[i]) > pickup_radius:
@@ -71,6 +77,32 @@ func tick(players: Array[Player]) -> void:
 				point_timer[i] = respawn_ticks
 				world.weapon_picked_up.emit(p.player_id, points[i], weapon_id)
 				break
+
+
+## A random allowed item (seeded RNG): grenade vs gun by throwable_chance when both are
+## allowed, then uniform within the group. -1 when nothing is allowed.
+func _random_item() -> int:
+	var guns: Array[int] = []
+	var grenades: Array[int] = []
+	for item: int in allowed_items:
+		if is_throwable(item):
+			grenades.append(item)
+		else:
+			guns.append(item)
+	if guns.is_empty() and grenades.is_empty():
+		return -1
+	var pool: Array[int] = guns
+	if guns.is_empty() or (not grenades.is_empty() and world.rng.randf() < throwable_chance):
+		pool = grenades
+	return pool[world.rng.randi_range(0, pool.size() - 1)]
+
+
+## Display name of a pickup item.
+static func item_name(item_id: int) -> String:
+	if is_throwable(item_id):
+		return Throwables.name_of(throwable_of(item_id))
+	var def: WeaponDef = Weapons.get_def(item_id)
+	return def.display_name if def != null else "?"
 
 
 static func is_throwable(item_id: int) -> bool:

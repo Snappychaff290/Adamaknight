@@ -31,16 +31,30 @@ func _init() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 
 
+## The render target only grows/shrinks in steps of this many pixels (reallocating it
+## every frame while the camera eases its zoom causes hitches).
+const RESIZE_STEP: int = 32
+
+
 func _process(_delta: float) -> void:
 	var z: float = camera.view_zoom() if camera != null else 1.0
-	# Resize in 8 px steps: reallocating the render target every frame while the camera
-	# eases its zoom causes hitches.
-	var w: int = maxi(snappedi(roundi(BASE.x / z), 8), 8)
-	var h: int = maxi(roundi(w * BASE.y / BASE.x), 1)
-	if viewport.size != Vector2i(w, h):
+	# How many art pixels wide the visible area is (continuous, so zooming is smooth).
+	var visible_w: float = BASE.x / maxf(z, 0.01)
+	# The viewport is at least that big, rounded UP to a step (with some slack before it
+	# shrinks again), so resizing it is rare.
+	var w: int = viewport.size.x
+	if w < ceili(visible_w) or w > ceili(visible_w) + RESIZE_STEP * 2:
+		w = maxi(ceili(visible_w / RESIZE_STEP) * RESIZE_STEP, RESIZE_STEP)
+		var h: int = maxi(roundi(w * BASE.y / BASE.x), 1)
 		viewport.size = Vector2i(w, h)
 		size = Vector2(w, h)
-	scale = Vector2(BASE.x / float(w), BASE.y / float(h))
+	# Scale is continuous: exactly visible_w art pixels fill the 640 px layout. The extra
+	# border of the (bigger) viewport hangs off-screen, centered, so the camera center
+	# stays in the middle of the screen. Changing scale smoothly instead of in steps is
+	# what keeps zooming from jittering.
+	var s: float = BASE.x / visible_w
+	scale = Vector2(s, s)
+	position = (BASE - Vector2(viewport.size) * s) * 0.5
 
 
 ## Converts a position in the viewport's canvas (e.g. get_global_transform_with_canvas)

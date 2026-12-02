@@ -16,3 +16,17 @@ var spawn_points: Array[Vector2] = []
 var pickup_points: Array[Vector2] = []
 ## Decorative torch lights.
 var torches: Array[Vector2] = []
+## Turrets (REFLECT mode / training). Empty = REFLECT mode uses default ceiling turrets.
+var turret_points: Array[Vector2] = []
+## TurretManager.Kind per turret point.
+var turret_kinds: Array[int] = []
+
+
+## Turret layout for REFLECT mode: the level's own, else two shooters in the top corners
+## and a lobber in the middle of the ceiling.
+func reflect_turrets() -> Array:
+	if not turret_points.is_empty():
+		return [turret_points, turret_kinds]
+	var points: Array[Vector2] = [Vector2(40, 26), Vector2(size.x - 40, 26), Vector2(size.x * 0.5, 26)]
+	var kinds: Array[int] = [TurretManager.Kind.SHOOTER, TurretManager.Kind.SHOOTER, TurretManager.Kind.LOBBER]
+	return [points, kinds]

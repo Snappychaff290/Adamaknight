@@ -217,8 +217,6 @@ extends Resource
 @export_range(0.0, 1.0) var roll_slowmo_resistance: float = 0.5
 ## Holding roll in mid-air keeps flipping loop after loop (no recovery between loops).
 @export var roll_hold_chain: bool = true
-## Gravity multiplier while rolling/flipping in the air (slightly floaty).
-@export var roll_air_gravity_mult: float = 0.7
 ## Rolls (flips) available in the air before touching ground again.
 @export var air_rolls: int = 1
 

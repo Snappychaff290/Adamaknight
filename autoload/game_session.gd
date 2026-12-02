@@ -10,11 +10,27 @@ const KILL_GOALS := [3, 5, 10, 0]
 const MAX_PLAYERS: int = 4
 
 enum SlotKind { HUMAN, AI, OFF }
+## KILLS: first to N kills. STOCK: N lives each, last one standing wins. REFLECT: no
+## guns or items, turrets fire at everyone: reflect their shots into each other. GRENADES:
+## grenades only (start with 3, only grenade pickups).
+enum MatchMode { KILLS, STOCK, REFLECT, GRENADES }
+const MODE_NAMES := ["KILLS", "STOCK", "REFLECT", "GRENADES"]
+const STOCK_CHOICES := [3, 5, 1]
+## Item spawn frequency: name and respawn-time multiplier (0 = no items).
+const FREQUENCY_NAMES := ["OFF", "LOW", "NORMAL", "HIGH"]
+const FREQUENCY_MULTS := [0.0, 1.8, 1.0, 0.5]
 
 var level_index: int = 0
 ## Page the main menu opens on next time ("" = title, "levels" = level select).
 var menu_start_page: String = ""
 var kills_to_win: int = 5
+var mode: int = MatchMode.KILLS
+var stock_lives: int = 3
+## Per pickup item (PickupManager item ids: guns, then throwables): may it spawn?
+var item_enabled: Array[bool] = []
+var item_frequency: int = 2
+## The next match is the training room (single player vs turrets).
+var training: bool = false
 ## Per player slot (P1..P4): who controls it, and which input device a human uses.
 var slot_kinds: Array[int] = [SlotKind.HUMAN, SlotKind.HUMAN, SlotKind.OFF, SlotKind.OFF]
 var slot_devices: Array[int] = [InputActions.KEYBOARD_MOUSE, InputActions.FIRST_PAD,
@@ -52,6 +68,8 @@ func cycle_slot_color(slot: int, step: int = 1) -> void:
 
 
 func _ready() -> void:
+	for i: int in Weapons.COUNT + Throwables.COUNT:
+		item_enabled.append(true)
 	Palette.set_slot_colors(slot_colors)
 	Palette.set_slot_helmets(slot_helmets)
 	# No gamepad connected: default P2 to an AI opponent.
@@ -73,11 +91,28 @@ func active_slots() -> Array[int]:
 
 
 func start_match() -> void:
+	training = false
+	get_tree().paused = false
+	get_tree().change_scene_to_file(MATCH_SCENE)
+
+
+## Restart whatever is running (a match or the training room).
+func restart() -> void:
+	if training:
+		start_training()
+	else:
+		start_match()
+
+
+## The training room: P1's device alone against turrets.
+func start_training() -> void:
+	training = true
 	get_tree().paused = false
 	get_tree().change_scene_to_file(MATCH_SCENE)
 
 
 func go_to_menu() -> void:
+	training = false
 	get_tree().paused = false
 	Palette.set_player_slots([] as Array[int])
 	get_tree().change_scene_to_file(MENU_SCENE)

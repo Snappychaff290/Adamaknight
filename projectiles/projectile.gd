@@ -44,6 +44,9 @@ var bounces: int = 0
 var fuse_left: int = 0
 ## Grenades: lying still on a floor (no physics until something moves it).
 var resting: bool = false
+## Where an ownerless shot came from (a turret): a roll shield sends it back there.
+## Vector2.INF = not set.
+var source_pos: Vector2 = Vector2.INF
 ## Reflect chain length: each shield reflect adds speed and damage.
 var deflect_count: int = 0
 ## Set once the reflect chain is long enough for the payoff (new look, big hit).
