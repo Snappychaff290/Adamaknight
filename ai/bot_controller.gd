@@ -255,9 +255,9 @@ func _find_threat(world: GameWorld, me: Player) -> Projectile:
 		var along: float = rel.dot(p.velocity) / speed2  # seconds to closest approach
 		if along <= 0.0 or along > 0.6:
 			continue
-		if (rel - p.velocity * along).length() > 14.0:
+		if (rel - p.velocity * along).length() > 22.0:
 			continue  # will miss
-		var impact: float = maxf(rel.length() - 10.0, 0.0) / sqrt(speed2) * Tick.RATE
+		var impact: float = maxf(rel.length() - 16.0, 0.0) / sqrt(speed2) * Tick.RATE
 		if impact < _threat_impact_ticks:
 			_threat_impact_ticks = impact
 			best = p

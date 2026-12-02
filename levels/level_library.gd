@@ -94,14 +94,14 @@ static func _make_runway() -> LevelDef:
 	var extra: Array[Rect2] = [
 		Rect2(150, 326, 30, 14),   # floor bumps
 		Rect2(460, 326, 30, 14),
-		Rect2(220, 250, 200, 8),   # low bridge
+		Rect2(220, 260, 200, 8),   # low bridge
 		Rect2(60, 190, 70, 8),
 		Rect2(510, 190, 70, 8),
 		Rect2(290, 150, 60, 8),
 	]
 	l.solids.append_array(extra)
-	l.spawn_points = [Vector2(60, 320), Vector2(580, 320), Vector2(320, 230), Vector2(95, 170), Vector2(545, 170)]
-	l.pickup_points = [Vector2(320, 241), Vector2(95, 181), Vector2(545, 181), Vector2(320, 141), Vector2(320, 331)]
+	l.spawn_points = [Vector2(60, 320), Vector2(580, 320), Vector2(320, 240), Vector2(95, 170), Vector2(545, 170)]
+	l.pickup_points = [Vector2(320, 251), Vector2(95, 181), Vector2(545, 181), Vector2(320, 141), Vector2(320, 331)]
 	l.torches = [Vector2(30, 330), Vector2(610, 330), Vector2(320, 240)]
 	return l
 
@@ -121,15 +121,15 @@ static func _make_speedway() -> LevelDef:
 		Rect2(1520, 326, 40, 14),
 		Rect2(2020, 326, 40, 14),
 		Rect2(1270, 10, 20, 200),   # hanging center pillar (run under, or bounce off it)
-		Rect2(300, 230, 120, 8),    # platforms
-		Rect2(820, 200, 140, 8),
-		Rect2(1600, 200, 140, 8),
-		Rect2(2140, 230, 120, 8),
+		Rect2(300, 250, 120, 8),    # platforms
+		Rect2(820, 215, 140, 8),
+		Rect2(1600, 215, 140, 8),
+		Rect2(2140, 250, 120, 8),
 		Rect2(10, 200, 60, 8),      # ledges by the end walls
 		Rect2(2490, 200, 60, 8),
 	]
 	l.solids.append_array(extra)
-	l.spawn_points = [Vector2(900, 320), Vector2(1660, 320), Vector2(120, 320), Vector2(2440, 320), Vector2(890, 180), Vector2(1670, 180)]
-	l.pickup_points = [Vector2(360, 221), Vector2(890, 191), Vector2(1670, 191), Vector2(2200, 221), Vector2(1280, 331)]
+	l.spawn_points = [Vector2(900, 320), Vector2(1660, 320), Vector2(120, 320), Vector2(2440, 320), Vector2(890, 195), Vector2(1670, 195)]
+	l.pickup_points = [Vector2(360, 241), Vector2(890, 206), Vector2(1670, 206), Vector2(2200, 241), Vector2(1280, 331)]
 	l.torches = [Vector2(200, 330), Vector2(760, 330), Vector2(1280, 330), Vector2(1800, 330), Vector2(2360, 330)]
 	return l

@@ -6,11 +6,19 @@ extends CharacterBody2D
 
 enum Action { NONE, ROLLING, ROLL_RECOVERY, GRAB_ACTIVE, GRAB_WHIFF, HOLDING }
 
-const BODY_SIZE: Vector2 = Vector2(10, 16)
-const COLLISION_SIZE: Vector2 = Vector2(8, 16)
-const SHIELD_SIZE: Vector2 = Vector2(3, 14)
+const BODY_SIZE: Vector2 = Vector2(20, 32)
+## Hand-drawn animations: one folder per animation, one PNG per frame (as Pixelorama
+## exports them), frames of BODY_SIZE facing right, played in file-name order. The art is
+## shown as drawn; each player gets a 1 px outline in their color. If the folder is empty
+## or missing, the code-drawn placeholder body is used instead.
+const ANIM_DIR: String = "res://assets/sprites/player"
+## Animations the player uses (a sub-folder each) and their playback speed (frames/s).
+## run speeds up / slows down with running speed; dive and roll are driven by the roll.
+const ANIM_FPS := {"idle": 6.0, "run": 12.0, "dive": 0.0, "roll": 0.0, "air": 8.0}
+const COLLISION_SIZE: Vector2 = Vector2(14, 32)
+const SHIELD_SIZE: Vector2 = Vector2(5, 26)
 ## Distance from the player center to the shield center (on the back side).
-const SHIELD_OFFSET: float = 6.5
+const SHIELD_OFFSET: float = 12.0
 ## Ground speed above which reversing direction counts as a skid turn.
 const TURN_SKID_SPEED: float = 70.0
 ## Inventory slots: one gun at a time. Throw it to be able to pick up another.
@@ -34,6 +42,8 @@ var action: Action = Action.NONE
 ## Remaining ticks of the current action phase (elapsed ticks while HOLDING).
 var action_ticks: int = 0
 var roll_dir: int = 1
+## The current roll began on the ground (opens with a dive before spinning).
+var roll_started_grounded: bool = false
 ## Roll progress in "roll ticks" (float: it can run faster than sim ticks in slow-mo).
 var roll_progress: float = 0.0
 ## roll_progress at the start of the current sim tick (for the swept shield test).
@@ -112,6 +122,12 @@ var _gun_kick: float = 0.0
 var _punch_anim: float = 0.0
 ## Current visual lean (radians).
 var _lean: float = 0.0
+## Loaded animations: name -> Array[Texture2D] (empty = placeholder body).
+var _anims: Dictionary = {}
+var _anim_name: String = ""
+var _anim_time: float = 0.0
+## Game speed seen at the last tick (animations follow slow motion).
+var _anim_speed: float = 1.0
 var _shield_visual: Node2D
 var _light: PointLight2D
 
@@ -152,6 +168,7 @@ func begin_tick() -> void:
 
 
 func simulate(input: PlayerInput, world: GameWorld) -> void:
+	_anim_speed = world.time_scale / maxf(world.normal_time_scale, 0.01)
 	if not alive:
 		respawn_left -= 1
 		if respawn_left <= 0:
@@ -219,7 +236,7 @@ func _ground_near() -> bool:
 func body_angle() -> float:
 	if action != Action.ROLLING:
 		return 0.0
-	return roll_dir * roll_progress / float(maxi(tuning.roll_ticks, 1)) * TAU
+	return roll_dir * _spin_progress(roll_progress) / float(maxi(tuning.roll_ticks, 1)) * TAU
 
 
 ## Center of the kick hitbox: at the feet, wherever the body's feet point right now.
@@ -515,6 +532,7 @@ func _update_action(input: PlayerInput, world: GameWorld, can_control: bool) -> 
 					# Holding roll in mid-air: keep flipping into another loop.
 					roll_progress -= tuning.roll_ticks
 					roll_progress_prev -= tuning.roll_ticks
+					roll_started_grounded = false  # later loops are pure flips (no dive)
 				else:
 					_set_action(Action.ROLL_RECOVERY, 0)
 					roll_recovery_left = float(tuning.roll_recovery_ticks)
@@ -716,6 +734,7 @@ func _start_roll(input: PlayerInput, world: GameWorld) -> void:
 	else:
 		roll_dir = facing
 	var grounded: bool = is_on_floor() or coyote_left > 0
+	roll_started_grounded = grounded
 	if grounded:
 		if signf(velocity.x) == roll_dir:
 			velocity.x += roll_dir * tuning.roll_ground_boost
@@ -765,7 +784,20 @@ func roll_angle() -> float:
 
 
 func _angle_step(progress: float) -> int:
-	return roundi(progress / float(maxi(tuning.roll_ticks, 1)) * 8.0)
+	return roundi(_spin_progress(progress) / float(maxi(tuning.roll_ticks, 1)) * 8.0)
+
+
+## Ground rolls hold still during the dive, then spin the full turn in the time left.
+func _dive_ticks() -> float:
+	return float(tuning.roll_dive_ticks) if roll_started_grounded else 0.0
+
+
+func _spin_progress(progress: float) -> float:
+	var lead: float = _dive_ticks()
+	if lead <= 0.0:
+		return progress
+	var total: float = float(maxi(tuning.roll_ticks, 1))
+	return clampf((progress - lead) / maxf(total - lead, 1.0), 0.0, 1.0) * total
 
 
 func _angle_for_progress(progress: float) -> float:
@@ -905,9 +937,19 @@ func _build_visuals() -> void:
 	add_child(_visual)
 
 	sprite = Sprite2D.new()
-	sprite.texture = _make_body_texture(color)
+	for anim: String in ANIM_FPS.keys():
+		var frames: Array[Texture2D] = load_frames(ANIM_DIR.path_join(anim))
+		if not frames.is_empty():
+			_anims[anim] = frames
 	var mat := ShaderMaterial.new()
 	mat.shader = HIT_FLASH_SHADER
+	if not _anims.has("idle"):
+		_anims.clear()
+		sprite.texture = _make_body_texture(color)
+	else:
+		# Hand-drawn art, shown as drawn; the player color is a 1 px outline.
+		sprite.texture = (_anims["idle"] as Array[Texture2D])[0]
+		mat.set_shader_parameter("outline_color", color)
 	sprite.material = mat
 	_visual.add_child(sprite)
 
@@ -923,7 +965,7 @@ func _build_visuals() -> void:
 
 	_light = PointLight2D.new()
 	_light.texture = FxResources.light_texture()
-	_light.texture_scale = 0.9
+	_light.texture_scale = 1.3
 	_light.energy = 0.55
 	_light.color = color.lerp(Color.WHITE, 0.5)
 	_visual.add_child(_light)
@@ -940,6 +982,49 @@ func apply_render_interpolation(alpha: float) -> void:
 		if alive and def != null and def.charge_ticks > 0 and charge > 0:
 			var shake: float = float(charge) / float(def.charge_ticks)
 			_visual.position += Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * shake
+
+
+## Picks and advances the hand-drawn animation for the current state (visual only).
+##   roll: "dive" frames during a ground roll's dive, then the "roll" frame (spun by code)
+##   run:  on the ground and moving; speed follows running speed, reversed when running
+##         against the facing direction (aiming backward)
+##   air:  airborne and not rolling (jumping, falling, kicks, wall slides)
+##   idle: everything else (holds frame 1 when not standing still)
+func _update_animation(delta: float) -> void:
+	var anim: String = "idle"
+	var frame: int = 0
+	var dt: float = delta * _anim_speed
+	if action == Action.ROLLING and (_anims.has("dive") or _anims.has("roll")):
+		var dive: float = _dive_ticks()
+		if dive > 0.0 and roll_progress < dive and _anims.has("dive"):
+			anim = "dive"
+			frame = int(roll_progress / dive * _frame_count("dive"))
+		elif _anims.has("roll"):
+			anim = "roll"
+			frame = int(roll_progress) % _frame_count("roll")
+	elif alive and not was_on_floor and _anims.has("air"):
+		anim = "air"
+		_anim_time += dt * float(ANIM_FPS["air"])
+		frame = int(_anim_time) % _frame_count("air")
+	elif alive and was_on_floor and not sliding and absf(velocity.x) >= 15.0 and _anims.has("run"):
+		anim = "run"
+		var speed_ratio: float = clampf(absf(velocity.x) / tuning.max_run_speed, 0.5, 1.8)
+		_anim_time += dt * float(ANIM_FPS["run"]) * speed_ratio
+		frame = int(_anim_time) % _frame_count("run")
+		if signf(velocity.x) != float(facing):
+			frame = _frame_count("run") - 1 - frame  # running backward
+	elif alive and was_on_floor and not sliding and action == Action.NONE:
+		_anim_time += dt * float(ANIM_FPS["idle"])
+		frame = int(_anim_time) % _frame_count("idle")
+	if anim != _anim_name:
+		_anim_name = anim
+		_anim_time = 0.0
+	var frames: Array[Texture2D] = _anims[anim]
+	sprite.texture = frames[clampi(frame, 0, frames.size() - 1)]
+
+
+func _frame_count(anim: String) -> int:
+	return maxi((_anims[anim] as Array[Texture2D]).size(), 1)
 
 
 ## Visual only: squash/stretch the sprite (e.g. (1.25, 0.75) = squashed flat).
@@ -968,6 +1053,8 @@ func _process(delta: float) -> void:
 	# Keep the feet planted while squashed/stretched.
 	sprite.position = Vector2(0, (1.0 - _squash.y) * BODY_SIZE.y * 0.5)
 	sprite.flip_h = facing < 0
+	if not _anims.is_empty():
+		_update_animation(delta)
 	# Spin interpolated between ticks, still in 45-degree steps.
 	if action == Action.ROLLING:
 		sprite.rotation = _angle_for_progress(lerpf(roll_progress_prev, roll_progress, _render_alpha))
@@ -1021,7 +1108,7 @@ func _draw_overlay() -> void:
 			_overlay.draw_line(aim * 5.0, fist, Color(color, 0.6), 2.0)
 		_overlay.draw_rect(Rect2(fist - Vector2(2, 2), Vector2(4, 4)), color.lerp(Color.WHITE, 0.4 + 0.6 * _punch_anim))
 	if def != null:
-		var gun_from: Vector2 = aim * (3.0 - _gun_kick)
+		var gun_from: Vector2 = aim * (5.0 - _gun_kick)
 		Weapons.draw_gun(_overlay, current_weapon_id(), gun_from, aim, 0.35 if weapon_is_empty() else 1.0)
 		var tip: Vector2 = gun_from + aim * def.gun_length
 		if def.charge_ticks > 0 and charge > 0:
@@ -1036,7 +1123,7 @@ func _draw_overlay() -> void:
 			# Reload cue: an arc above the head that fills up.
 			var done: float = 1.0 - float(reload_left) / float(def.reload_ticks)
 			_overlay.draw_arc(Vector2(0, -14), 3.0, -PI * 0.5, -PI * 0.5 + TAU * done, 12, Color(1, 1, 1, 0.8), 1.0)
-	_overlay.draw_rect(Rect2((aim * 24.0).round() - Vector2.ONE, Vector2(2, 2)), color)
+	_overlay.draw_rect(Rect2((aim * 40.0).round() - Vector2.ONE, Vector2(2, 2)), color)
 	match action:
 		Action.GRAB_ACTIVE:
 			_overlay.draw_arc(aim * tuning.grab_offset, tuning.grab_radius, 0.0, TAU, 20, Color(1, 0.9, 0.3, 0.9), 1.0)
@@ -1053,19 +1140,89 @@ func _draw_shield() -> void:
 	_shield_visual.draw_rect(Rect2(r.position + Vector2(0, r.size.y - 1), Vector2(r.size.x, 1)), Color(0.3, 0.32, 0.4))
 
 
+## Loads every PNG in `dir` as animation frames, sorted by file name (e.g. Pixelorama's
+## name_0001.png, name_0002.png, ...). Works in exported builds too (.import/.remap).
+## Frames are cached per folder so all players share them.
+static var _frame_cache: Dictionary = {}
+
+static func load_frames(dir: String) -> Array[Texture2D]:
+	if _frame_cache.has(dir):
+		return _frame_cache[dir]
+	var frames: Array[Texture2D] = []
+	var names: PackedStringArray = []
+	for file: String in DirAccess.get_files_at(dir):
+		var name_only: String = file.trim_suffix(".import").trim_suffix(".remap")
+		if name_only.get_extension().to_lower() == "png" and not names.has(name_only):
+			names.append(name_only)
+	names.sort()
+	for file: String in names:
+		var tex: Texture2D = load(dir.path_join(file))
+		if tex != null:
+			frames.append(_padded(tex))
+	_frame_cache[dir] = frames
+	return frames
+
+
+## Copy of `tex` with a 1 px transparent border, so the player-color outline has room
+## even where the art touches the frame edge. (The sprite is centered, so this doesn't
+## move the art.)
+static func _padded(tex: Texture2D) -> Texture2D:
+	var src: Image = tex.get_image()
+	if src == null:
+		return tex
+	if src.is_compressed():
+		src.decompress()
+	src.convert(Image.FORMAT_RGBA8)
+	var out := Image.create_empty(src.get_width() + 2, src.get_height() + 2, false, Image.FORMAT_RGBA8)
+	out.fill(Color(0, 0, 0, 0))
+	out.blit_rect(src, Rect2i(Vector2i.ZERO, src.get_size()), Vector2i(1, 1))
+	return ImageTexture.create_from_image(out)
+
+
+## 20x32 placeholder character, drawn pixel by pixel (faces right; flipped for left):
+## dark outline, a head with a visor, a torso with a belt, and two legs.
 static func _make_body_texture(c: Color) -> ImageTexture:
 	var w: int = int(BODY_SIZE.x)
 	var h: int = int(BODY_SIZE.y)
 	var img := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
-	img.fill(c)
-	var dark: Color = c.darkened(0.5)
-	for x: int in w:
-		img.set_pixel(x, 0, dark)
-		img.set_pixel(x, h - 1, dark)
+	img.fill(Color(0, 0, 0, 0))
+	var dark: Color = c.darkened(0.55)
+	var shade: Color = c.darkened(0.25)
+	var light: Color = c.lightened(0.25)
+	var visor := Color(0.85, 0.95, 1.0)
+	var visor_dark := Color(0.15, 0.17, 0.25)
+	# Head (rows 0-11), torso (12-23), legs (24-31).
+	_fill(img, Rect2i(4, 0, 12, 12), c)
+	_fill(img, Rect2i(3, 12, 14, 12), c)
+	_fill(img, Rect2i(4, 24, 5, 8), shade)
+	_fill(img, Rect2i(11, 24, 5, 8), shade)
+	# Shading and details.
+	_fill(img, Rect2i(5, 1, 10, 2), light)          # head highlight
+	_fill(img, Rect2i(9, 4, 7, 4), visor_dark)      # visor frame
+	_fill(img, Rect2i(10, 5, 6, 2), visor)          # visor glass
+	_fill(img, Rect2i(4, 13, 3, 9), light)          # chest highlight
+	_fill(img, Rect2i(3, 21, 14, 2), dark)          # belt
+	_fill(img, Rect2i(9, 21, 2, 2), Color(0.95, 0.85, 0.4))  # buckle
+	_fill(img, Rect2i(4, 30, 6, 2), dark)           # boots
+	_fill(img, Rect2i(11, 30, 6, 2), dark)
+	# 1 px dark outline around every filled pixel.
+	var outline: Array[Vector2i] = []
 	for y: int in h:
-		img.set_pixel(0, y, dark)
-		img.set_pixel(w - 1, y, dark)
-	for x: int in range(5, 9):
-		img.set_pixel(x, 4, Color.WHITE)
-		img.set_pixel(x, 5, Color(0.2, 0.2, 0.3))
+		for x: int in w:
+			if img.get_pixel(x, y).a > 0.0:
+				continue
+			for o: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var n: Vector2i = Vector2i(x, y) + o
+				if n.x >= 0 and n.y >= 0 and n.x < w and n.y < h and img.get_pixelv(n).a > 0.0:
+					outline.append(Vector2i(x, y))
+					break
+	for px: Vector2i in outline:
+		img.set_pixelv(px, dark)
 	return ImageTexture.create_from_image(img)
+
+
+static func _fill(img: Image, r: Rect2i, col: Color) -> void:
+	for y: int in range(r.position.y, r.end.y):
+		for x: int in range(r.position.x, r.end.x):
+			if x >= 0 and y >= 0 and x < img.get_width() and y < img.get_height():
+				img.set_pixel(x, y, col)

@@ -44,6 +44,25 @@ reflects them to their shooter. Local 2-player for now; the code is structured s
   exactly those. Refer to things by id (`player_id`, projectile `id`), not by node reference.
   Keep new state in those places and keep `step()` a function of state + inputs only.
 
+## Scale
+Players are 20x32 art pixels (`Player.BODY_SIZE`; hurtbox 12x24, collision 14x32) on a
+640x360 screen. A full held jump peaks at about 3x player height (~96 px). Level platforms
+should sit at most ~90 px above what they're reached from (higher needs wall jumps, kicks
+or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for this body.
+
+## Art
+- Player animations are hand-drawn in Pixelorama: one folder per animation under
+  `assets/sprites/player/` with one PNG per frame (20x32, facing right), played in file-name
+  order (`Player.load_frames`). One Pixelorama project with a tag per animation, exported
+  with a folder per tag. Used so far (`Player.ANIM_FPS`, `_update_animation`): `idle`,
+  `run` (speed follows running speed, reversed when running backward), `air` (airborne and
+  not rolling), `dive` (start of a
+  ground roll, `roll_dive_ticks`; the body/shield only spin after it) and `roll` (spun by
+  code). Without `idle/` the code-drawn placeholder is used.
+- Hand-drawn art is shown as drawn (not tinted). Each player is identified by a 1 px
+  outline in their color (`outline_color` in `fx/hit_flash.gdshader`) plus the P-tag. Frames
+  are padded by 1 px on load (`_padded`) so the outline fits even where art touches the edge.
+
 ## Mechanics (current)
 - Momentum-based run and jump (coyote time, jump buffer, variable height). **No dash**: speed
   and height come from tools. The main one is gun recoil.

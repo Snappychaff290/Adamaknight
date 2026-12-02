@@ -6,7 +6,7 @@
 script = ExtResource("1")
 display_name = "LASER"
 color = Color(1, 0.45, 0.4, 1)
-gun_length = 7.0
+gun_length = 12.0
 auto_fire = false
 cooldown_ticks = 10
 charge_ticks = 24
@@ -16,7 +16,7 @@ clip_size = 5
 clips = 3
 reload_ticks = 50
 shot_class = 1
-shot_speed = 420.0
+shot_speed = 300.0
 shot_damage = 30
 shot_radius = 5.0
 shot_gravity = 0.0

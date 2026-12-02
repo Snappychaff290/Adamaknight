@@ -11,7 +11,7 @@ extends Node2D
 ## Ticks before the first weapons appear at the start.
 @export var first_spawn_ticks: int = 90
 ## Distance from the player's center at which a pickup is collected.
-@export var pickup_radius: float = 13.0
+@export var pickup_radius: float = 22.0
 
 ## Loose weapons: ticks before they can be picked up, and before they vanish.
 @export var loose_pickup_delay_ticks: int = 40
@@ -146,8 +146,8 @@ func _draw() -> void:
 			continue
 		var def: WeaponDef = Weapons.get_def(point_weapon[i])
 		var pos: Vector2 = points[i] + Vector2(0, roundf(sin(time * 3.0 + i) * 2.0))
-		draw_circle(pos, 8.0, Color(def.color, 0.12))
-		draw_arc(pos, 8.0, 0.0, TAU, 20, Color(def.color, 0.45), 1.0)
+		draw_circle(pos, 11.0, Color(def.color, 0.12))
+		draw_arc(pos, 11.0, 0.0, TAU, 20, Color(def.color, 0.45), 1.0)
 		Weapons.draw_gun(self, point_weapon[i], pos - Vector2(def.gun_length * 0.5, 0), Vector2.RIGHT)
 	for l: Loose in loose:
 		var def: WeaponDef = Weapons.get_def(l.weapon_id)

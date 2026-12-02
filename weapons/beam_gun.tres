@@ -6,7 +6,7 @@
 script = ExtResource("1")
 display_name = "BEAM"
 color = Color(0.6, 0.75, 1, 1)
-gun_length = 10.0
+gun_length = 17.0
 auto_fire = false
 cooldown_ticks = 10
 charge_ticks = 0
@@ -20,7 +20,7 @@ hitscan = true
 beam_range = 900.0
 shot_speed = 900.0
 shot_damage = 40
-shot_radius = 2.0
+shot_radius = 3.0
 shot_gravity = 0.0
 catchable = false
 piercing = true

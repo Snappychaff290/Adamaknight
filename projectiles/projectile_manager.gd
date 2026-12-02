@@ -9,7 +9,7 @@ extends Node2D
 ## Radius of a projectile spawned without a weapon (tests, debug).
 @export var projectile_radius: float = 3.0
 ## Hard speed cap so reflect chains stay readable.
-@export var max_speed: float = 1000.0
+@export var max_speed: float = 700.0
 ## Gameplay freeze on a normal hit. Hitstop scales with importance: a normal hit is
 ## short, a kill (kill_hitstop_ticks) and a shield reflect (PlayerTuning) are long.
 ## Normal-hit freezes are rate-limited (GameWorld.minor_hitstop_cooldown_ticks).
@@ -38,7 +38,7 @@ extends Node2D
 @export var deflector_inherit_velocity: float = 0.35
 ## A punched physical shot flies along the punch at max(its speed x this, punch_min_speed).
 @export var punch_reflect_speed_mult: float = 1.25
-@export var punch_min_speed: float = 320.0
+@export var punch_min_speed: float = 240.0
 ## Gameplay freeze when a punch sends a shot back.
 @export var punch_reflect_hitstop_ticks: int = 2
 ## Inherited velocity can't slow a shot below this fraction of its own speed.
@@ -57,7 +57,7 @@ extends Node2D
 
 @export_group("Thrown weapons")
 ## Throw speed of a weapon (it then arcs under weapon_throw_gravity).
-@export var weapon_throw_speed: float = 340.0
+@export var weapon_throw_speed: float = 300.0
 ## How much of the thrower's own velocity is added to the throw (1 = all of it, so
 ## running or jumping into a throw sends it further).
 @export var throw_inherit_velocity: float = 1.0
@@ -68,7 +68,7 @@ extends Node2D
 @export var weapon_throw_gravity: float = 520.0
 ## A thrown weapon explodes on anything it touches (walls, players, even a roll shield;
 ## it can't be reflected or caught). Everyone but the thrower within this radius is hit.
-@export var explosion_radius: float = 30.0
+@export var explosion_radius: float = 40.0
 @export var explosion_damage: int = 25
 @export var explosion_knockback_mult: float = 1.6
 @export var explosion_hitstop_ticks: int = 5

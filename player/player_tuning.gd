@@ -29,7 +29,7 @@ extends Resource
 
 @export_group("Jump")
 ## Initial upward velocity of a jump.
-@export var jump_velocity: float = 350.0
+@export var jump_velocity: float = 360.0
 ## Gravity while rising.
 @export var gravity: float = 900.0
 ## Gravity multiplier while falling (snappier arcs).
@@ -46,10 +46,10 @@ extends Resource
 @export var jump_apex_threshold: float = 40.0
 ## Corner correction: if a rising player clips a ceiling corner by up to this many
 ## pixels, they are nudged sideways around it instead of stopping. 0 = off.
-@export var corner_correction_px: int = 3
+@export var corner_correction_px: int = 5
 ## Ledge forgiveness: if a falling player pushes into a ledge whose top is at most this
 ## many pixels above their feet, they are lifted onto it. 0 = off.
-@export var ledge_forgiveness_px: int = 4
+@export var ledge_forgiveness_px: int = 7
 ## Controller help: for this many ticks after a jump, the gamepad LEFT stick aims instead
 ## of moving (it doesn't change velocity), since the right thumb is busy on the jump button.
 ## Lets pads do jump -> aim down -> shoot for a recoil boost. Keyboard is unaffected. 0 = off.
@@ -108,10 +108,10 @@ extends Resource
 ## Invulnerability after taking a hit (the player flickers), so one mistake can't
 ## chain into death from a stream of bullets.
 @export var hit_invuln_ticks: int = 40
-## Damage hurtbox. Smaller than the 10x16 sprite on purpose (Gungeon-style fairness).
-@export var hurtbox_size: Vector2 = Vector2(6, 12)
+## Damage hurtbox. Smaller than the 20x32 sprite on purpose (Gungeon-style fairness).
+@export var hurtbox_size: Vector2 = Vector2(12, 24)
 ## Hurtbox while crouching/sliding: shorter, anchored at the feet.
-@export var crouch_hurtbox_size: Vector2 = Vector2(6, 7)
+@export var crouch_hurtbox_size: Vector2 = Vector2(12, 14)
 ## Knockback speed along the projectile's direction.
 @export var knockback_speed: float = 220.0
 ## Extra upward pop on hit.
@@ -136,7 +136,7 @@ extends Resource
 ## Lets players keep hard-earned momentum while shooting. 0 = off.
 @export var recoil_lateral_halving_speed: float = 200.0
 ## Spawn distance from the player center.
-@export var muzzle_distance: float = 10.0
+@export var muzzle_distance: float = 16.0
 
 @export_group("Air kick")
 ## Pressing jump in the air does a mini kick: a push along the player's OWN up direction
@@ -151,18 +151,18 @@ extends Resource
 ## Ticks the kick hitbox stays active.
 @export var air_kick_active_ticks: int = 8
 ## Kick hitbox: a circle of this radius at the feet (follows the body's rotation).
-@export var air_kick_radius: float = 13.0
+@export var air_kick_radius: float = 18.0
 ## Distance from the body center to the center of the kick hitbox.
-@export var air_kick_reach: float = 10.0
+@export var air_kick_reach: float = 18.0
 @export var air_kick_knockback_mult: float = 1.0
 
 @export_group("Punch")
 ## With an empty hand, the shoot button punches along the aim.
 @export var punch_damage: int = 15
 ## How far the fist reaches from the player's center.
-@export var punch_reach: float = 18.0
+@export var punch_reach: float = 28.0
 ## Thickness of the punch (generous: it helps the attacker).
-@export var punch_radius: float = 5.0
+@export var punch_radius: float = 7.0
 @export var punch_cooldown_ticks: int = 20
 @export var punch_knockback_mult: float = 1.3
 ## Punching a surface (ground, wall, ceiling) pushes you away from it at this speed.
@@ -189,6 +189,10 @@ extends Resource
 @export var roll_recovery_move_mult: float = 0.4
 ## Minimum ticks between roll starts.
 @export var roll_cooldown_ticks: int = 30
+## A roll started on the GROUND opens with a dive (the "dive" frames) lasting this many
+## roll ticks; the body and its back shield only start spinning after it (the full spin
+## still finishes by the end of the roll). Air rolls/flips spin right away.
+@export var roll_dive_ticks: int = 9
 ## How much the roll (spin, shield window and recovery) ignores slow motion.
 ## 0 = slows like everything else, 1 = always full speed, 0.5 = halfway:
 ## roll speed = lerp(time_scale, 1, this), e.g. time 0.1 -> roll at 0.55.
@@ -219,8 +223,8 @@ extends Resource
 @export var grab_whiff_recovery_ticks: int = 0
 ## Movement multiplier during whiff recovery.
 @export var grab_whiff_move_mult: float = 1.0
-@export var grab_radius: float = 18.0
-@export var grab_offset: float = 8.0
+@export var grab_radius: float = 26.0
+@export var grab_offset: float = 14.0
 ## Releasing grab before this many ticks of holding throws at this tick instead
 ## (0 = the throw happens the moment grab is released).
 @export var grab_min_hold_ticks: int = 0
@@ -229,7 +233,7 @@ extends Resource
 ## after this many game ticks and time returns to normal (15 ticks at 0.2 speed = ~1.25 s).
 @export var grab_max_hold_ticks: int = 15
 ## Distance of the held projectile from the player center.
-@export var hold_distance: float = 10.0
+@export var hold_distance: float = 16.0
 ## Movement multiplier while holding a projectile.
 @export var holding_move_mult: float = 1.0
 ## Thrown speed = max(caught speed * throw_speed_mult, throw_min_speed).
