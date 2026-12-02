@@ -50,6 +50,9 @@ extends Resource
 ## Ledge forgiveness: if a falling player pushes into a ledge whose top is at most this
 ## many pixels above their feet, they are lifted onto it. 0 = off.
 @export var ledge_forgiveness_px: int = 7
+## Step up: running (or flying) into a ledge whose top is at most this many pixels above
+## the feet lifts the player onto it without losing any speed. 0 = off.
+@export var step_up_px: int = 8
 ## Controller help: for this many ticks after a jump, the gamepad LEFT stick aims instead
 ## of moving (it doesn't change velocity), since the right thumb is busy on the jump button.
 ## Lets pads do jump -> aim down -> shoot for a recoil boost. Keyboard is unaffected. 0 = off.

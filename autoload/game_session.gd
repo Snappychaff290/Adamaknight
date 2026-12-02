@@ -19,9 +19,41 @@ var kills_to_win: int = 5
 var slot_kinds: Array[int] = [SlotKind.HUMAN, SlotKind.HUMAN, SlotKind.OFF, SlotKind.OFF]
 var slot_devices: Array[int] = [InputActions.KEYBOARD_MOUSE, InputActions.FIRST_PAD,
 	InputActions.FIRST_PAD + 1, InputActions.FIRST_PAD + 2]
+## Per slot: chosen armor/player color (index into Palette.COLOR_CHOICES).
+var slot_colors: Array[int] = [0, 1, 2, 3]
+
+
+## Per slot: chosen helmet (folder name in Player.HELMET_DIR; "" = default).
+var slot_helmets: PackedStringArray = ["", "", "", ""]
+
+
+## Next helmet for a slot (wraps around), applied to Palette right away.
+func cycle_slot_helmet(slot: int, step: int = 1) -> void:
+	var names: PackedStringArray = Player.helmet_names()
+	if names.is_empty():
+		return
+	var at: int = maxi(names.find(helmet_for_slot(slot)), 0)
+	slot_helmets[slot] = names[posmod(at + step, names.size())]
+	Palette.set_slot_helmets(slot_helmets)
+
+
+## The helmet a slot actually wears (resolves "" to the default / first available).
+func helmet_for_slot(slot: int) -> String:
+	var names: PackedStringArray = Player.helmet_names()
+	if names.has(slot_helmets[slot]):
+		return slot_helmets[slot]
+	return names[0] if not names.is_empty() else ""
+
+
+## Next color for a slot (wraps around), applied to Palette right away.
+func cycle_slot_color(slot: int, step: int = 1) -> void:
+	slot_colors[slot] = posmod(slot_colors[slot] + step, Palette.COLOR_CHOICES.size())
+	Palette.set_slot_colors(slot_colors)
 
 
 func _ready() -> void:
+	Palette.set_slot_colors(slot_colors)
+	Palette.set_slot_helmets(slot_helmets)
 	# No gamepad connected: default P2 to an AI opponent.
 	if Input.get_connected_joypads().is_empty():
 		slot_kinds[1] = SlotKind.AI

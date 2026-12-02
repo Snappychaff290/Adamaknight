@@ -21,6 +21,21 @@ const ANIM_DIR: String = "res://assets/sprites/player"
 const ARM_PATH: String = "res://assets/sprites/arm/arm.png"
 const JOINT_MARKER: Color = Color8(0, 255, 0)
 const JOINT_COLOR: Color = Color8(0x56, 0x51, 0x5d)
+## Armor: pixels drawn as #00ffX0 (X = hex 1..f) become shades of the player's color,
+## X = 1 lightest, X = 8 the color itself, X = f darkest (baked in by `tinted`).
+## The lightest shade goes this far toward white, the darkest this far toward black.
+const ARMOR_LIGHT: float = 0.55
+const ARMOR_DARK: float = 0.7
+## Helmets: separate sprites, one folder per helmet under HELMET_DIR
+## (helmets/<name>/<one png>), picked per slot in match setup. The body frames have no
+## head; the helmet is placed with its top-left at HELMET_OFFSET (in body-frame pixels,
+## facing right), i.e. its top lines up with the top of the body frame.
+const HELMET_DIR: String = "res://assets/sprites/player/helmets"
+const DEFAULT_HELMET: String = "mando"
+const HELMET_OFFSET: Vector2i = Vector2i(4, 0)
+## The head tilts up/down with the aim, at most this much, pivoting at the bottom
+## center of the helmet (the neck).
+const HELMET_MAX_TILT_DEGREES: float = 30.0
 ## Bottom rows of the arm drawing that form the fist (kept unstretched when punching).
 const ARM_FIST_ROWS: int = 5
 ## Animations the player uses (a sub-folder each) and their playback speed (frames/s).
@@ -141,6 +156,7 @@ var _punch_anim: float = 0.0
 var _lean: float = 0.0
 var _roll_squash_root: Node2D
 var _arm: Node2D
+var _helmet: Sprite2D
 var _arm_texture: Texture2D
 var _arm_joint: Vector2i = Vector2i(-1, -1)
 ## The arm in three pieces (so a punch can stretch it): shoulder part, one stretchable
@@ -217,6 +233,7 @@ func simulate(input: PlayerInput, world: GameWorld) -> void:
 	_update_movement(input, can_control, world)
 	_update_action(input, world, can_control)
 	_corner_correct()
+	_step_up()
 	var fall_speed: float = velocity.y
 	var pre_move_velocity: Vector2 = velocity
 	move_and_slide()
@@ -313,6 +330,28 @@ func _corner_correct() -> void:
 			if not test_move(global_transform, shift) and not test_move(global_transform.translated(shift), up):
 				position.x += shift.x
 				return
+
+
+## Step up: if this tick's horizontal motion runs into a low step (top at most step_up_px
+## above the feet), lift the player onto it before moving, so the step doesn't stop them
+## and velocity is kept.
+func _step_up() -> void:
+	if tuning.step_up_px <= 0 or not alive:
+		return
+	var forward := Vector2(velocity.x * Tick.DT, 0)
+	if absf(forward.x) < 0.01:
+		return
+	# Only a real wall-like hit counts (not grazing the floor we're standing on).
+	var hit: KinematicCollision2D = move_and_collide(forward, true)
+	if hit == null or absf(hit.get_normal().x) < 0.7:
+		return
+	for k: int in range(1, tuning.step_up_px + 1):
+		var lift := Vector2(0, -k)
+		if test_move(global_transform, lift):
+			return  # ceiling in the way
+		if not test_move(global_transform.translated(lift), forward):
+			position.y -= k
+			return
 
 
 ## Ledge forgiveness: falling just short of a ledge while pushing toward it lifts the
@@ -1012,9 +1051,13 @@ func _build_visuals() -> void:
 		_anims.clear()
 		sprite.texture = _make_body_texture(color)
 	else:
-		# Hand-drawn art, shown as drawn; the player color is a 1 px outline.
+		# Hand-drawn art, shown as drawn; the player color goes on the armor (#00ffX0).
+		for anim: String in _anims.keys():
+			var tinted_frames: Array[Texture2D] = []
+			for frame: Texture2D in _anims[anim]:
+				tinted_frames.append(tinted(frame, color))
+			_anims[anim] = tinted_frames
 		sprite.texture = (_anims["idle"] as Array[Texture2D])[0]
-		mat.set_shader_parameter("outline_color", color)
 	sprite.material = mat
 	# Screen-space squash for the roll: scaled on this parent (pivot at the feet), so it
 	# compresses vertically on screen whatever angle the sprite is rotated to.
@@ -1029,8 +1072,16 @@ func _build_visuals() -> void:
 	_shield_visual.draw.connect(_draw_shield)
 	sprite.add_child(_shield_visual)
 
+	var helmet: Texture2D = helmet_texture(Palette.player_helmet(player_id)) if not _anims.is_empty() else null
+	if helmet != null:
+		_helmet = Sprite2D.new()
+		_helmet.texture = tinted(helmet, color)
+		_helmet.centered = false
+		_helmet.use_parent_material = true  # same hit flash as the body
+		sprite.add_child(_helmet)
+
 	if not _anims.is_empty() and ResourceLoader.exists(ARM_PATH):
-		_arm_texture = _padded(load(ARM_PATH) as Texture2D)
+		_arm_texture = tinted(arm_texture(), color)
 		_arm_joint = joint_of(_arm_texture)
 		_arm = Node2D.new()  # pivot at the shoulder joint
 		_arm.use_parent_material = true
@@ -1104,6 +1155,32 @@ func _update_animation(delta: float) -> void:
 	var frames: Array[Texture2D] = _anims[anim]
 	_anim_frame = clampi(frame, 0, frames.size() - 1)
 	sprite.texture = frames[_anim_frame]
+
+
+## Keeps the helmet on top of the body frame, mirrored with it (visual only).
+func _update_helmet() -> void:
+	if _helmet == null:
+		return
+	_helmet.flip_h = sprite.flip_h
+	var helmet_size: Vector2 = _helmet.texture.get_size()
+	var at: Vector2 = helmet_position(sprite.texture.get_size(), helmet_size, sprite.flip_h)
+	# Pivot at the neck: bottom center of the helmet art (inside the 1 px padding).
+	var neck := Vector2(helmet_size.x * 0.5, helmet_size.y - 1.0)
+	_helmet.offset = -neck
+	_helmet.position = at + neck
+	# Look along the aim: its angle above/below horizontal, clamped, mirrored when facing left.
+	var limit: float = deg_to_rad(HELMET_MAX_TILT_DEGREES)
+	var pitch: float = clampf(atan2(aim.y, absf(aim.x)), -limit, limit)
+	_helmet.rotation = pitch if not sprite.flip_h else -pitch
+
+
+## Top-left of a (padded) helmet texture in the centered body sprite's local space.
+static func helmet_position(body_size: Vector2, helmet_size: Vector2, flipped: bool) -> Vector2:
+	# Both textures are padded by 1 px, so the paddings line up as-is.
+	var left: float = float(HELMET_OFFSET.x) - body_size.x * 0.5
+	if flipped:
+		left = -left - helmet_size.x
+	return Vector2(left, float(HELMET_OFFSET.y) - body_size.y * 0.5)
 
 
 ## Pins the arm's joint to the body frame's joint and points it at the aim (visual only).
@@ -1204,6 +1281,7 @@ func _process(delta: float) -> void:
 			target *= 0.5
 		_lean = lerpf(_lean, target, 1.0 - exp(-12.0 * delta))
 		sprite.rotation = _lean
+	_update_helmet()
 	_update_arm()
 	var blink: bool = invuln_left > 0 and Engine.get_process_frames() % 8 < 4
 	sprite.visible = alive and not blink
@@ -1283,6 +1361,8 @@ func _draw_shield() -> void:
 static var _frame_cache: Dictionary = {}
 ## Padded texture -> joint pixel (Vector2i, in the padded texture), for frames that have one.
 static var _joints: Dictionary = {}
+## "frame id|color" -> armor-tinted copy (see `tinted`).
+static var _tint_cache: Dictionary = {}
 
 static func load_frames(dir: String) -> Array[Texture2D]:
 	if _frame_cache.has(dir):
@@ -1337,6 +1417,81 @@ func _arm_piece() -> Sprite2D:
 	piece.use_parent_material = true  # same outline + hit flash as the body
 	_arm.add_child(piece)
 	return piece
+
+
+## The arm drawing (padded, joint recorded), or null if there is none.
+static func arm_texture() -> Texture2D:
+	if not ResourceLoader.exists(ARM_PATH):
+		return null
+	if not _frame_cache.has(ARM_PATH):
+		_frame_cache[ARM_PATH] = _padded(load(ARM_PATH) as Texture2D)
+	return _frame_cache[ARM_PATH]
+
+
+## Helmet drawing `helmet_name` (the first PNG in helmets/<name>/, padded). Falls back to
+## DEFAULT_HELMET, then to any helmet; null if there are none.
+static func helmet_texture(helmet_name: String) -> Texture2D:
+	for candidate: String in [helmet_name, DEFAULT_HELMET]:
+		var frames: Array[Texture2D] = load_frames(HELMET_DIR.path_join(candidate))
+		if not frames.is_empty():
+			return frames[0]
+	var names: PackedStringArray = helmet_names()
+	if names.is_empty():
+		return null
+	return load_frames(HELMET_DIR.path_join(names[0]))[0]
+
+
+## Every helmet that can be picked: the sub-folders of HELMET_DIR that hold a PNG, sorted,
+## DEFAULT_HELMET first.
+static func helmet_names() -> PackedStringArray:
+	var names: PackedStringArray = []
+	for dir_name: String in DirAccess.get_directories_at(HELMET_DIR):
+		if not load_frames(HELMET_DIR.path_join(dir_name)).is_empty():
+			names.append(dir_name)
+	names.sort()
+	var at: int = names.find(DEFAULT_HELMET)
+	if at > 0:
+		names.remove_at(at)
+		names.insert(0, DEFAULT_HELMET)
+	return names
+
+
+## Copy of a loaded frame with its armor pixels (#00ffX0) in shades of `col`. Cached per
+## frame + color; keeps the frame's joint.
+static func tinted(tex: Texture2D, col: Color) -> Texture2D:
+	var key: String = "%d|%s" % [tex.get_instance_id(), col.to_html()]
+	if _tint_cache.has(key):
+		return _tint_cache[key]
+	var img: Image = tex.get_image()
+	var result: Texture2D = tex
+	if img != null:
+		if img.is_compressed():
+			img.decompress()
+		img.convert(Image.FORMAT_RGBA8)
+		var changed: bool = false
+		for y: int in img.get_height():
+			for x: int in img.get_width():
+				var c: Color = img.get_pixel(x, y)
+				if c.a < 0.5 or c.r8 != 0 or c.g8 != 255 or c.b8 == 0 or c.b8 % 16 != 0:
+					continue
+				var shade: Color = armor_shade(col, c.b8 >> 4)
+				shade.a = c.a
+				img.set_pixel(x, y, shade)
+				changed = true
+		if changed:
+			result = ImageTexture.create_from_image(img)
+			if _joints.has(tex):
+				_joints[result] = _joints[tex]
+	_tint_cache[key] = result
+	return result
+
+
+## Armor shade `level` (1 = lightest .. 15 = darkest; 8 = `base` itself).
+static func armor_shade(base: Color, level: int) -> Color:
+	var t: float = float(clampi(level, 1, 15) - 1) / 14.0
+	if t < 0.5:
+		return base.lerp(Color.WHITE, ARMOR_LIGHT).lerp(base, t * 2.0)
+	return base.lerp(base.lerp(Color.BLACK, ARMOR_DARK), (t - 0.5) * 2.0)
 
 
 ## Joint pixel of a loaded frame (padded texture coords), or (-1, -1) if it has none.

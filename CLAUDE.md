@@ -61,6 +61,21 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   slow, and the first 2 frames are stretched slightly upward) and `roll` (squashed ~15% vertically in screen space via
   `ROLL_SQUASH` on a feet-pivot parent of the sprite; spun by
   code). Without `idle/` the code-drawn placeholder is used.
+- **Armor colors:** pixels drawn as `#00ffX0` (X = hex 1..f) are replaced by shades of
+  the player's chosen color, baked into copies of the frames on the CPU
+  (`Player.tinted`, cached per frame + color; `Player.armor_shade`): `#00ff10` lightest,
+  `#00ff80` the chosen color itself, `#00fff0` darkest (`ARMOR_LIGHT` / `ARMOR_DARK` set
+  the range). `#00ff00` is NOT armor: it's the joint marker. Match setup shows a live
+  idle preview of each slot's knight in its color (`ui/knight_preview.gd`).
+- **Helmets:** body frames have no head; each helmet is its own folder,
+  `assets/sprites/player/helmets/<name>/` holding one PNG (first PNG in the folder is
+  used; the `helmets` folder is not an animation). `Player.helmet_names()` lists them
+  (`DEFAULT_HELMET` = `mando` first). Picked per slot in match setup (HELM button,
+  `GameSession.slot_helmets` -> `Palette.player_helmet`), shown in the preview. No joint
+  pixel: its top-left sits at `Player.HELMET_OFFSET` in body-frame pixels (top of helmet =
+  top of the frame), mirrored with the body, armor-tinted, drawn under the arm.
+  It tilts with the aim up to `HELMET_MAX_TILT_DEGREES` (30) up or down, pivoting at the
+  helmet's bottom center (`_update_helmet`).
 - **Arm:** `assets/sprites/arm/arm.png` is a separate sprite drawn pointing DOWN. A
   `#00ff00` pixel marks the shoulder joint in the arm and in each body frame; on load
   (`_padded`) it is recorded (`Player.joint_of`) and recolored `#56515d`. The arm is pinned
@@ -68,9 +83,11 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   three region sprites (shoulder part, one stretch row, fist = last `ARM_FIST_ROWS` rows): a
   punch stretches that row so the fist shoots out to about `punch_reach`. Body
   frames without a joint pixel hide the arm (only `idle` has joints so far).
-- Hand-drawn art is shown as drawn (not tinted). Each player is identified by a 1 px
-  outline in their color (`outline_color` in `fx/hit_flash.gdshader`) plus the P-tag. Frames
-  are padded by 1 px on load (`_padded`) so the outline fits even where art touches the edge.
+- Hand-drawn art is shown as drawn (not tinted, no outline). Each player is identified by
+  their armor color (the `#00ffX0` pixels, below) plus the P-tag. The color is picked per
+  slot in match setup (COLOR button, `Palette.COLOR_CHOICES`, stored in
+  `GameSession.slot_colors`); it also colors the HUD, P-tag and effects. Frames are padded
+  by 1 px on load (`_padded`); the shader's `outline_color` is unused (alpha 0).
 
 ## Mechanics (current)
 - Momentum-based run and jump (coyote time, jump buffer, variable height). **No dash**: speed
@@ -236,7 +253,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   flickers. Aim assist is stronger for stick aim (`PlayerInput.aim_is_stick`) than for mouse.
 - **Platforming forgiveness (sim, in `Player`):** coyote time, jump buffer, variable jump
   height, corner correction (`corner_correction_px`), ledge forgiveness
-  (`ledge_forgiveness_px`), extra gravity at the jump apex (`jump_apex_gravity_mult`).
+  (`ledge_forgiveness_px`), step up (`step_up_px`: running into a step up to 8 px tall
+  lifts you onto it with no speed loss, `Player._step_up`), extra gravity at the jump apex (`jump_apex_gravity_mult`).
 - **Render interpolation:** Players and projectiles keep their visuals under a `_visual`
   child that is offset each frame between `render_prev` (the previous tick's position) and
   the current position, using `GameWorld.render_alpha()`. After teleporting something, set
@@ -268,7 +286,7 @@ Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core
 
 ## Menus and levels
 - The main scene is `ui/main_menu.tscn`: title page -> **match setup** (Smash-style: 4 slots,
-  each HUMAN with an input device, AI, or OFF; kills to win) -> level select; plus a
+  each HUMAN with an input device, AI, or OFF, plus an armor color; kills to win) -> level select; plus a
   controls page. It stores choices in the `GameSession`
   autoload and calls `GameSession.start_match()`, which loads `levels/arena.tscn`.
 - `arena.gd` builds whatever `GameSession.current_level()` returns. Levels are `LevelDef`s

@@ -1,6 +1,7 @@
 shader_type canvas_item;
-// Sprite shader for players: white hit-flash (drive `flash` 1 -> 0 from FX code) and an
+// Sprite shader for players: white hit-flash (drive `flash` 1 -> 0 from FX code), an
 // optional 1 px outline in `outline_color` (alpha 0 = no outline) around the art.
+// (Armor colors are baked into the textures on load: Player.tinted.)
 
 uniform float flash : hint_range(0.0, 1.0) = 0.0;
 uniform vec4 flash_color : source_color = vec4(1.0);

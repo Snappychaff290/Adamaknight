@@ -38,6 +38,11 @@ var _setup_warning: Label
 ## Per slot: the type button (HUMAN / AI / OFF) and the input device button.
 var _kind_buttons: Array[Button] = []
 var _device_buttons: Array[Button] = []
+var _color_buttons: Array[Button] = []
+var _helmet_buttons: Array[Button] = []
+var _slot_cards: Array[PanelContainer] = []
+var _slot_titles: Array[Label] = []
+var _previews: Array[KnightPreview] = []
 var _first_main_button: Button
 var _first_level_button: Button
 var _controls_back: Button
@@ -158,19 +163,23 @@ func _build_setup_page() -> Control:
 	page.add_child(heading)
 
 	var cards := HBoxContainer.new()
-	cards.position = Vector2(40, 64)
+	cards.position = Vector2(40, 48)
 	cards.add_theme_constant_override("separation", 8)
 	page.add_child(cards)
 	for slot: int in GameSession.MAX_PLAYERS:
 		var card := PanelContainer.new()
-		card.add_theme_stylebox_override("panel", MenuStyle._box(MenuStyle.PANEL, Palette.slot_color(slot)))
 		cards.add_child(card)
+		_slot_cards.append(card)
 		var box := VBoxContainer.new()
-		box.add_theme_constant_override("separation", 5)
+		box.add_theme_constant_override("separation", 3)
 		card.add_child(box)
 		var title := MenuStyle.label("P%d" % (slot + 1), 16, Palette.slot_color(slot))
 		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		box.add_child(title)
+		_slot_titles.append(title)
+		var preview := KnightPreview.new()
+		box.add_child(preview)
+		_previews.append(preview)
 		var kind := MenuStyle.button("", 124.0)
 		kind.pressed.connect(_cycle_kind.bind(slot))
 		box.add_child(kind)
@@ -180,9 +189,17 @@ func _build_setup_page() -> Control:
 		device.pressed.connect(_cycle_device.bind(slot))
 		box.add_child(device)
 		_device_buttons.append(device)
+		var color_button := MenuStyle.button("", 124.0)
+		color_button.pressed.connect(_cycle_color.bind(slot))
+		box.add_child(color_button)
+		_color_buttons.append(color_button)
+		var helmet_button := MenuStyle.button("", 124.0)
+		helmet_button.pressed.connect(_cycle_helmet.bind(slot))
+		box.add_child(helmet_button)
+		_helmet_buttons.append(helmet_button)
 
 	var column := VBoxContainer.new()
-	column.position = Vector2(40, 180)
+	column.position = Vector2(40, 264)
 	column.add_theme_constant_override("separation", 5)
 	page.add_child(column)
 	_goal_button = MenuStyle.button("", 170.0)
@@ -196,12 +213,12 @@ func _build_setup_page() -> Control:
 	column.add_child(back)
 
 	_setup_warning = MenuStyle.label("", 8, MenuStyle.ACCENT)
-	_setup_warning.position = Vector2(230, 184)
+	_setup_warning.position = Vector2(230, 268)
 	_setup_warning.size = Vector2(370, 60)
 	_setup_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	page.add_child(_setup_warning)
-	var help := MenuStyle.label("Press a slot's type to cycle HUMAN / AI / OFF, and its input to pick a device.\nTwo keyboard players: one on KEYBOARD + MOUSE, one on KEYBOARD (ARROWS).", 8, MenuStyle.DIM)
-	help.position = Vector2(40, 300)
+	var help := MenuStyle.label("Press a slot's type to cycle HUMAN / AI / OFF, its input to pick a device, COLOR and HELM for the look.\nTwo keyboard players: one on KEYBOARD + MOUSE, one on KEYBOARD (ARROWS).", 8, MenuStyle.DIM)
+	help.position = Vector2(40, 334)
 	help.size = Vector2(560, 30)
 	page.add_child(help)
 	_refresh_setup()
@@ -278,6 +295,16 @@ func _cycle_device(slot: int) -> void:
 	_refresh_setup()
 
 
+func _cycle_color(slot: int) -> void:
+	GameSession.cycle_slot_color(slot)
+	_refresh_setup()
+
+
+func _cycle_helmet(slot: int) -> void:
+	GameSession.cycle_slot_helmet(slot)
+	_refresh_setup()
+
+
 func _cycle_goal() -> void:
 	var goals: Array = GameSession.KILL_GOALS
 	var at: int = goals.find(GameSession.kills_to_win)
@@ -289,9 +316,26 @@ func _refresh_setup() -> void:
 	var kind_names := ["HUMAN", "AI", "OFF"]
 	var warnings: PackedStringArray = []
 	var used: Dictionary = {}
+	var color_owner: Dictionary = {}
 	for slot: int in GameSession.MAX_PLAYERS:
 		var kind: int = GameSession.slot_kinds[slot]
 		_kind_buttons[slot].text = kind_names[kind]
+		var col: Color = Palette.slot_color(slot)
+		var choice: int = GameSession.slot_colors[slot]
+		_slot_cards[slot].add_theme_stylebox_override("panel", MenuStyle._box(MenuStyle.PANEL, col))
+		_slot_titles[slot].add_theme_color_override("font_color", col)
+		_previews[slot].set_knight(col, GameSession.helmet_for_slot(slot), kind != GameSession.SlotKind.OFF)
+		_color_buttons[slot].text = "COLOR: %s" % Palette.COLOR_NAMES[choice]
+		var helmet: String = GameSession.helmet_for_slot(slot)
+		_helmet_buttons[slot].text = "HELM: %s" % (helmet.to_upper() if helmet != "" else "-")
+		_helmet_buttons[slot].disabled = Player.helmet_names().size() < 2
+		for state: String in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color"]:
+			_color_buttons[slot].add_theme_color_override(state, col)
+		if kind != GameSession.SlotKind.OFF:
+			if color_owner.has(choice):
+				warnings.append("P%d and P%d are both %s." % [color_owner[choice] + 1, slot + 1, Palette.COLOR_NAMES[choice]])
+			else:
+				color_owner[choice] = slot
 		var device: int = GameSession.slot_devices[slot]
 		var human: bool = kind == GameSession.SlotKind.HUMAN
 		_device_buttons[slot].disabled = not human
