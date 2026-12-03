@@ -78,6 +78,9 @@ const ANIM_HEAD_DROP := {"short": 1}
 const MAX_WEAPONS: int = 1
 ## Grenades carried at once (any mix of types), next to the one gun.
 const MAX_THROWABLES: int = 3
+## Crouched still (slower than SLIDE_POSE_SPEED): the "short" frame is compressed a little
+## more, matching the smaller crouch_still_hurtbox_size (visual only).
+const CROUCH_STILL_SQUASH: Vector2 = Vector2(1.05, 0.88)
 ## Squash pose held while crouching/sliding when there's no "short" animation (visual only).
 const SLIDE_POSE: Vector2 = Vector2(1.25, 0.65)
 ## Slight vertical stretch on the first DIVE_STRETCH_FRAMES frames of a dive (visual only).
@@ -417,6 +420,8 @@ func _update_kick(world: GameWorld) -> void:
 		if center.clamp(box.position, box.end).distance_to(center) > tuning.air_kick_radius:
 			continue
 		kick_hit_ids.append(other.player_id)
+		# Landing a kick on someone refunds it: you can kick again (chain kicks in the air).
+		air_kicks_left = maxi(air_kicks_left, tuning.air_kicks)
 		var dir: Vector2 = (other.global_position - global_position).normalized()
 		if dir.length_squared() < 0.0001:
 			dir = Vector2(facing, 0)
@@ -1169,6 +1174,8 @@ func hand_position() -> Vector2:
 ## crouching/sliding.
 func hurtbox() -> Rect2:
 	var size: Vector2 = tuning.crouch_hurtbox_size if sliding else tuning.hurtbox_size
+	if sliding and absf(velocity.x) < SLIDE_POSE_SPEED:
+		size = tuning.crouch_still_hurtbox_size  # crouched still: smallest target
 	if sliding:
 		return Rect2(feet_position() - Vector2(size.x * 0.5, size.y), size)
 	return Rect2(global_position - size * 0.5, size)
@@ -1561,7 +1568,13 @@ func _process(delta: float) -> void:
 		_slide_dir = signf(velocity.x)
 	_slide_blend = 1.0 if sledding else 0.0
 	var crouch_squash: bool = alive and sliding and not _anims.has("short")
-	_squash = _squash.lerp(SLIDE_POSE if crouch_squash else Vector2.ONE, settle)
+	var still_crouch: bool = alive and sliding and not sledding and _anims.has("short")
+	var pose_target: Vector2 = Vector2.ONE
+	if crouch_squash:
+		pose_target = SLIDE_POSE
+	elif still_crouch:
+		pose_target = CROUCH_STILL_SQUASH  # hunkered down: a smaller target
+	_squash = _squash.lerp(pose_target, settle)
 	_gun_kick = lerpf(_gun_kick, 0.0, settle)
 	_punch_anim = maxf(_punch_anim - delta * 7.0, 0.0)
 	_dizzy_left = maxf(_dizzy_left - delta, 0.0)

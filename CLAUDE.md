@@ -191,7 +191,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   kick per airtime (`air_kicks`): it adds `air_kick_boost` along the body's own up
   direction (`Player.body_angle()`, so mid-roll it can push forward or sideways; upright
   it's a boost while rising / brake while falling) and a circular kick hitbox at the feet
-  (`kick_center()`, `air_kick_radius`) for `air_kick_active_ticks` that damages each player once. It is refilled on landing, wall sliding and wall jumping. It is
+  (`kick_center()`, `air_kick_radius`) for `air_kick_active_ticks` that damages each player once. It is refilled on landing, wall sliding and wall jumping, and by
+  landing the kick on another player (so hits can be chained in the air). It is
   skipped when the floor is close enough below that the
   buffered press will become a ground jump.
 - **Punch:** with fists equipped the shoot button punches along the aim
@@ -251,12 +252,15 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   if you're moving it's a slide that keeps almost all momentum. It ends when down is
   released or you leave the ground. Visually (only): crouching and sliding use the
   `short` animation (torso leans over; its art is shorter, so `ANIM_FEET_LIFT` /
-  `ANIM_HEAD_DROP` shift the sprite down and the helmet lower). A fast slide (|vx| >=
+  `ANIM_HEAD_DROP` shift the sprite down and the helmet lower). Crouching still (|vx| <
+  `SLIDE_POSE_SPEED`) is the lowest profile: `crouch_still_hurtbox_size` (sim) and the
+  sprite compressed a bit more (`CROUCH_STILL_SQUASH`). A fast slide (|vx| >=
   `Player.SLIDE_POSE_SPEED`) also sits the knight IN the shield: its outside face lies
   flat under them, drawn over the legs (`SLIDE_SHIELD_POS`, `SLIDE_SHIELD_SCALE`).
-  Sledding throws sparks off
-  the shield with a flickering light (`fx/slide_sparks.gd`, visual only; more/hotter when
-  faster). `SlideSparks.surface_sparks()` is the hook for per-material sparks later; if
+  Sliding faster than full sprint
+  speed (`max_run_speed x (1 + run_speed_bonus)`) throws sparks off the shield with a
+  flickering light (`fx/slide_sparks.gd`, visual only; more/hotter the faster); slower
+  slides only kick up dust. `SlideSparks.surface_sparks()` is the hook for per-material sparks later; if
   sparks ever ignite flammable things, that logic must move into the simulation.  Rolling during a slide rolls along it and adds `roll_ground_boost`.
 - **Run build-up:** running one way on the ground raises the top run speed by up to
   `run_speed_bonus` over `run_build_ticks` (reset by stopping, reversing or being blocked;
@@ -287,7 +291,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   shield reflect `shield_hitstop_ticks` (2). Hitstop always runs in real time; slow motion
   never stretches it.
 - **Match flow:** `begin_countdown()` gives a "3, 2, 1, GO" (`countdown_ticks`, players
-  can't act). First to `kills_to_win` wins (`match_won`). The winning blow gets 20% speed
+  can't act), shown by `ui/countdown_slam.gd`: huge pixel-font numbers that drop in from 3x,
+  slam with a squash-wobble, white flash, shake, impact streaks and a camera jolt. First to `kills_to_win` wins (`match_won`). The winning blow gets 20% speed
   (`GameWorld.killcam_*`), then after `results_delay_ticks` the world freezes and
   `match_finished` opens `ResultsScreen` (kills, deaths, damage, best reflect chain;
   Rematch / Change level / Main menu). Stats live in `GameWorld.stat_*` and never affect

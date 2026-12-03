@@ -12,7 +12,11 @@ var _bar_x: Array[float] = []
 var _banner: Label
 var _weapon_labels: Array[PixelText] = []
 var _arrows: Control
-var _countdown: Label
+## Loaded by path (not by class name) so it works even before Godot has registered the
+## CountdownSlam class.
+const COUNTDOWN_SLAM := preload("res://ui/countdown_slam.gd")
+var _countdown: COUNTDOWN_SLAM
+var _countdown_text: String = ""
 var _go_time: float = 0.0
 var _was_counting: bool = false
 ## Kill feed: newest last. Each entry fades out after KILL_FEED_SECONDS.
@@ -85,14 +89,8 @@ func _ready() -> void:
 	_arrows.draw.connect(_draw_offscreen_arrows)
 	add_child(_arrows)
 
-	_countdown = Label.new()
-	_countdown.add_theme_font_size_override("font_size", 40)
-	_countdown.add_theme_color_override("font_color", Color(1, 0.9, 0.6))
-	_countdown.add_theme_color_override("font_outline_color", Color(0, 0, 0))
-	_countdown.add_theme_constant_override("outline_size", 6)
-	_countdown.position = Vector2(0, view.y * 0.32)
-	_countdown.size = Vector2(view.x, 50)
-	_countdown.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_countdown = COUNTDOWN_SLAM.new()
+	_countdown.size = view
 	_countdown.visible = false
 	add_child(_countdown)
 
@@ -222,17 +220,22 @@ func _draw_offscreen_arrows() -> void:
 
 ## "3", "2", "1" during the start countdown, then "GO!" for a moment.
 func _update_countdown(delta: float) -> void:
+	if _countdown.camera == null and pixel_view != null:
+		_countdown.camera = pixel_view.camera
 	var counting: bool = world.countdown_left > 0
 	if counting:
 		var seconds_left: int = ceili(float(world.countdown_left) / float(maxi(world.countdown_ticks, 1)) * 3.0)
-		_countdown.text = str(clampi(seconds_left, 1, 3))
-		_countdown.visible = true
+		var text: String = str(clampi(seconds_left, 1, 3))
+		if text != _countdown_text:
+			_countdown_text = text
+			_countdown.slam(text, Color(1.0, 0.82, 0.3))  # each number slams in
 	elif _was_counting:
-		_go_time = 0.7
+		_go_time = 0.8
+		_countdown_text = "GO!"
+		_countdown.slam("GO!", Color(0.45, 1.0, 0.45))
 	_was_counting = counting
 	if not counting:
 		_go_time -= delta
-		_countdown.text = "GO!"
 		_countdown.visible = _go_time > 0.0
 
 

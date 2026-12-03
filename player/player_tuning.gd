@@ -115,6 +115,9 @@ extends Resource
 @export var hurtbox_size: Vector2 = Vector2(12, 24)
 ## Hurtbox while crouching/sliding: shorter, anchored at the feet.
 @export var crouch_hurtbox_size: Vector2 = Vector2(12, 14)
+## Crouching (nearly) STILL is the lowest profile: an even shorter hurtbox (the sprite is
+## compressed a little to match). Below Player.SLIDE_POSE_SPEED counts as still.
+@export var crouch_still_hurtbox_size: Vector2 = Vector2(12, 11)
 ## Knockback speed along the projectile's direction.
 @export var knockback_speed: float = 220.0
 ## Extra upward pop on hit.
