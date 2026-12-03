@@ -43,7 +43,7 @@ const HELMET_MAX_TILT_DEGREES: float = 30.0
 const ARM_FIST_ROWS: int = 5
 ## Animations the player uses (a sub-folder each) and their playback speed (frames/s).
 ## run speeds up / slows down with running speed; dive and roll are driven by the roll.
-const ANIM_FPS := {"idle": 6.0, "run": 12.0, "dive": 0.0, "roll": 0.0, "air": 8.0}
+const ANIM_FPS := {"idle": 6.0, "run": 12.0, "dive": 0.0, "roll": 0.0, "air": 8.0, "short": 6.0}
 const COLLISION_SIZE: Vector2 = Vector2(14, 32)
 const SHIELD_SIZE: Vector2 = Vector2(5, 26)
 ## Distance from the player center to the shield center (on the back side).
@@ -60,11 +60,25 @@ const SHIELD_FRONT_OFFSET: float = 9.0
 const SHIELD_FRONT_SQUISH: float = 0.6
 ## Both views are stretched vertically by this much (taller shield).
 const SHIELD_STRETCH: float = 1.3
+## Crouching uses the "short" animation (torso leaning over). Sliding (crouched and moving
+## at least this fast) also sits the knight IN the shield: the shield's outside face is
+## drawn flat under them, in front of the legs, like a sled. Visual only.
+const SLIDE_POSE_SPEED: float = 40.0
+## Sled shield: center in the body sprite's local space (x toward the back, y below the
+## hips), and its scale
+## before it's turned flat (x = thickness, y = length along the floor).
+const SLIDE_SHIELD_POS: Vector2 = Vector2(1, 10)
+const SLIDE_SHIELD_SCALE: Vector2 = Vector2(0.5, 1.6)
+## Animations whose art doesn't fill the 20x32 frame: how far the feet are ABOVE the frame
+## bottom (the sprite is shifted down by this so the feet touch the floor) and how much
+## lower the top of the body is (the helmet moves down by feet lift + this).
+const ANIM_FEET_LIFT := {"short": 3}
+const ANIM_HEAD_DROP := {"short": 1}
 ## Inventory slots: one gun at a time. Throw it to be able to pick up another.
 const MAX_WEAPONS: int = 1
 ## Grenades carried at once (any mix of types), next to the one gun.
 const MAX_THROWABLES: int = 3
-## Squash pose held while sliding (visual only).
+## Squash pose held while crouching/sliding when there's no "short" animation (visual only).
 const SLIDE_POSE: Vector2 = Vector2(1.25, 0.65)
 ## Slight vertical stretch on the first DIVE_STRETCH_FRAMES frames of a dive (visual only).
 const DIVE_STRETCH: Vector2 = Vector2(0.94, 1.12)
@@ -217,6 +231,9 @@ var _shield_visual: Node2D
 ## back (squished) during a roll.
 var _shield_back: Sprite2D
 var _shield_front: Sprite2D
+## Visual only: 0..1 blend into the sled pose, and the slide direction it uses.
+var _slide_blend: float = 0.0
+var _slide_dir: float = 1.0
 var _light: PointLight2D
 
 
@@ -331,6 +348,16 @@ func simulate(input: PlayerInput, world: GameWorld) -> void:
 	if on_floor_now and not was_on_floor:
 		world.player_landed.emit(player_id, feet_position(), fall_speed)
 	was_on_floor = on_floor_now
+
+
+## Visual: in the sled pose (fast slide lying on the shield) right now?
+func is_sledding() -> bool:
+	return alive and was_on_floor and _slide_blend > 0.5 and roll_phase != RollPhase.ROLLING
+
+
+## Visual: direction of the current / last slide (+1 right, -1 left).
+func slide_direction() -> float:
+	return _slide_dir
 
 
 func feet_position() -> Vector2:
@@ -1342,6 +1369,11 @@ func _update_animation(delta: float) -> void:
 		elif _anims.has("roll"):
 			anim = "roll"
 			frame = int(roll_progress) % _frame_count("roll")
+	elif alive and was_on_floor and sliding and _anims.has("short"):
+		# Crouching / sliding: torso leans over (shorter frame; see ANIM_FEET_LIFT).
+		anim = "short"
+		_anim_time += dt * float(ANIM_FPS["short"])
+		frame = int(_anim_time) % _frame_count("short")
 	elif alive and not was_on_floor and _anims.has("air"):
 		anim = "air"
 		_anim_time += dt * float(ANIM_FPS["air"])
@@ -1386,6 +1418,7 @@ func _update_helmet() -> void:
 	_helmet.flip_h = sprite.flip_h
 	var helmet_size: Vector2 = _helmet.texture.get_size()
 	var at: Vector2 = helmet_position(sprite.texture.get_size(), helmet_size, sprite.flip_h)
+	at.y += float(ANIM_HEAD_DROP.get(_anim_name, 0))  # shorter frames: the head sits lower
 	# Pivot at the neck: bottom center of the helmet art (inside the 1 px padding).
 	var neck := Vector2(helmet_size.x * 0.5, helmet_size.y - 1.0)
 	_helmet.offset = -neck
@@ -1520,7 +1553,15 @@ func _process(delta: float) -> void:
 	if sprite == null:
 		return
 	var settle: float = 1.0 - exp(-16.0 * delta)
-	_squash = _squash.lerp(SLIDE_POSE if sliding and alive else Vector2.ONE, settle)
+	# Fast slide = sitting in the shield (sled). Crouch / slide use the "short" frames; the
+	# old squash pose is only a fallback when there are none.
+	var sledding: bool = alive and sliding and roll_phase != RollPhase.ROLLING \
+		and absf(velocity.x) >= SLIDE_POSE_SPEED
+	if sledding:
+		_slide_dir = signf(velocity.x)
+	_slide_blend = 1.0 if sledding else 0.0
+	var crouch_squash: bool = alive and sliding and not _anims.has("short")
+	_squash = _squash.lerp(SLIDE_POSE if crouch_squash else Vector2.ONE, settle)
 	_gun_kick = lerpf(_gun_kick, 0.0, settle)
 	_punch_anim = maxf(_punch_anim - delta * 7.0, 0.0)
 	_dizzy_left = maxf(_dizzy_left - delta, 0.0)
@@ -1542,7 +1583,8 @@ func _process(delta: float) -> void:
 		pose *= DIVE_STRETCH  # spring up into the dive
 	sprite.scale = pose
 	# Keep the feet planted while squashed/stretched.
-	sprite.position = Vector2(0, (1.0 - pose.y) * BODY_SIZE.y * 0.5 + roll_drop() - BODY_SIZE.y * 0.5)
+	sprite.position = Vector2(0, (1.0 - pose.y) * BODY_SIZE.y * 0.5 + roll_drop() - BODY_SIZE.y * 0.5
+		+ float(ANIM_FEET_LIFT.get(_anim_name, 0)))  # frames drawn shorter: feet on the floor
 	# Squashed a little vertically while rolling (after the dive's stretch frames).
 	var squash_target: float = 0.0
 	if alive and roll_phase == RollPhase.ROLLING and not (_anim_name == "dive" and _anim_frame < DIVE_STRETCH_FRAMES):
@@ -1690,16 +1732,25 @@ func _draw_inventory() -> void:
 func _update_shield_sprites() -> void:
 	var back_side: float = 1.0 if sprite.flip_h else -1.0  # facing right -> back is left
 	var rolling: bool = roll_phase == RollPhase.ROLLING
+	# Sliding: the shield's outside face lies flat under the knight, drawn in front of the
+	# legs, so they sit in it like a sled.
+	var sled: bool = _slide_blend > 0.5 and not rolling
 	if _shield_back != null:
-		_shield_back.visible = not rolling or _shield_front == null
+		_shield_back.visible = (not rolling and not sled) or _shield_front == null
 		_shield_back.flip_h = sprite.flip_h
 		_shield_back.position = Vector2(back_side * SHIELD_BACK_OFFSET.x, SHIELD_BACK_OFFSET.y)
 		_shield_back.scale = Vector2(1.0, SHIELD_STRETCH)
 	if _shield_front != null:
-		_shield_front.visible = rolling
+		_shield_front.visible = rolling or sled
 		_shield_front.flip_h = sprite.flip_h
-		_shield_front.position = Vector2(back_side * SHIELD_FRONT_OFFSET, 0)
-		_shield_front.scale = Vector2(SHIELD_FRONT_SQUISH, SHIELD_STRETCH)
+		if sled:
+			_shield_front.position = Vector2(back_side * SLIDE_SHIELD_POS.x, SLIDE_SHIELD_POS.y)
+			_shield_front.scale = SLIDE_SHIELD_SCALE
+			_shield_front.rotation = PI * 0.5  # turned flat
+		else:
+			_shield_front.position = Vector2(back_side * SHIELD_FRONT_OFFSET, 0)
+			_shield_front.scale = Vector2(SHIELD_FRONT_SQUISH, SHIELD_STRETCH)
+			_shield_front.rotation = 0.0
 		var glow: float = 1.35 if is_shield_active() else 1.0
 		_shield_front.modulate = Color(glow, glow, glow)
 

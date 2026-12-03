@@ -56,7 +56,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   order (`Player.load_frames`). One Pixelorama project with a tag per animation, exported
   with a folder per tag. Used so far (`Player.ANIM_FPS`, `_update_animation`): `idle`,
   `run` (speed follows running speed, reversed when running backward), `air` (airborne and
-  not rolling), `dive` (start of a
+  not rolling), `short` (crouch / slide; drawn 3 px shorter at the feet and 1 px at the
+  top, `Player.ANIM_FEET_LIFT` / `ANIM_HEAD_DROP`), `dive` (start of a
   ground roll, `roll_dive_ticks`; frames and a 90-degree forward tip are eased, fast then
   slow, and the first 2 frames are stretched slightly upward) and `roll` (squashed ~15% vertically in screen space via
   `ROLL_SQUASH` on a feet-pivot parent of the sprite; spun by
@@ -248,7 +249,15 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
 - **Crouch / slide:** holding down on the ground crouches at any speed, including standing
   still (`Player.sliding`). Input stops pushing and friction drops to `slide_friction`, so
   if you're moving it's a slide that keeps almost all momentum. It ends when down is
-  released or you leave the ground. Rolling during a slide rolls along it and adds `roll_ground_boost`.
+  released or you leave the ground. Visually (only): crouching and sliding use the
+  `short` animation (torso leans over; its art is shorter, so `ANIM_FEET_LIFT` /
+  `ANIM_HEAD_DROP` shift the sprite down and the helmet lower). A fast slide (|vx| >=
+  `Player.SLIDE_POSE_SPEED`) also sits the knight IN the shield: its outside face lies
+  flat under them, drawn over the legs (`SLIDE_SHIELD_POS`, `SLIDE_SHIELD_SCALE`).
+  Sledding throws sparks off
+  the shield with a flickering light (`fx/slide_sparks.gd`, visual only; more/hotter when
+  faster). `SlideSparks.surface_sparks()` is the hook for per-material sparks later; if
+  sparks ever ignite flammable things, that logic must move into the simulation.  Rolling during a slide rolls along it and adds `roll_ground_boost`.
 - **Run build-up:** running one way on the ground raises the top run speed by up to
   `run_speed_bonus` over `run_build_ticks` (reset by stopping, reversing or being blocked;
   held in the air). The sprite leans into the direction of travel (`run_max_lean_degrees`).

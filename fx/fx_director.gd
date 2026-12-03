@@ -128,6 +128,9 @@ func _ready() -> void:
 	body_parts = BodyParts.new()
 	body_parts.world = world
 	add_child(body_parts)
+	var slide_sparks := SlideSparks.new()
+	slide_sparks.world = world
+	add_child(slide_sparks)
 	sfx = Sfx.new()
 	sfx.world = world
 	add_child(sfx)
