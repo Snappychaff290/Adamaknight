@@ -24,6 +24,13 @@ func _ready() -> void:
 	world.match_finished.connect(_show)
 
 
+## Fallback: online, the match can end inside a rollback re-simulation (signals are
+## blocked then), so also open when the world is frozen with a winner.
+func _process(_delta: float) -> void:
+	if not _root.visible and world.frozen and world.match_winner >= 0:
+		_show(world.match_winner)
+
+
 func _show(winner_id: int) -> void:
 	for child: Node in _root.get_children():
 		child.queue_free()

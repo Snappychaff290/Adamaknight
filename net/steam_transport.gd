@@ -83,7 +83,9 @@ func join(code: String) -> void:
 func send(peer: int, data: PackedByteArray) -> void:
 	if _steam == null:
 		return
-	var flags: int = _const("NETWORKING_SEND_RELIABLE", 8) | _const("NETWORKING_SEND_AUTORESTART_BROKEN_SESSION", 32)
+	# Reliable (inputs must all arrive, in order) and NO_NAGLE: send right away instead of
+	# batching small messages for a few ms (that batching was pure added input delay).
+	var flags: int = _const("NETWORKING_SEND_RELIABLE_NO_NAGLE", 9) | _const("NETWORKING_SEND_AUTORESTART_BROKEN_SESSION", 32)
 	_steam.call("sendMessageToUser", peer, data, flags, CHANNEL)
 
 

@@ -168,6 +168,30 @@ func _tick_loose(players: Array[Player]) -> void:
 				break
 
 
+## Rollback snapshot.
+func save_state() -> Array:
+	var loose_data: Array = []
+	for l: Loose in loose:
+		loose_data.append([l.pos, l.vel, l.weapon_id, l.ammo, l.clips, l.age, l.resting])
+	return [point_weapon.duplicate(), point_timer.duplicate(), loose_data]
+
+
+func load_state(data: Array) -> void:
+	point_weapon.assign(data[0])
+	point_timer.assign(data[1])
+	loose.clear()
+	for ld: Array in data[2]:
+		var l := Loose.new()
+		l.pos = ld[0]
+		l.vel = ld[1]
+		l.weapon_id = ld[2]
+		l.ammo = ld[3]
+		l.clips = ld[4]
+		l.age = ld[5]
+		l.resting = ld[6]
+		loose.append(l)
+
+
 ## Position of the closest waiting pickup, or Vector2.INF if there is none. Guns always
 ## count; grenades only with `want_throwables`.
 func nearest_available(from: Vector2, want_throwables: bool = false) -> Vector2:

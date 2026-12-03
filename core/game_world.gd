@@ -76,6 +76,33 @@ signal match_finished(winner_id: int)
 @export var start_weapons: Array[int] = [Weapons.PELLET]
 ## Throwables (Throwables ids) every player (re)spawns with.
 @export var start_throwables: Array[int] = [Throwables.FRAG]
+@export_group("Slow motion")
+## Proximity slow motion is part of the SIMULATION (it changes the roll's speed, so it must
+## be identical on every machine for online play). It's computed at the end of every tick
+## from sim state; smoothing rates are per real second (converted with the tick's real
+## duration, Tick.DT / time_scale), so it feels the same as a real-time effect.
+## Slow-mo starts when a projectile comes within this distance of a player it can hit.
+@export var slow_near_radius: float = 100.0
+## At or inside this distance, time is at its slowest.
+@export var slow_full_radius: float = 32.0
+## Slowest time scale (nearly a standstill), also used for the catch window.
+@export var slow_min_scale: float = 0.2
+## 1 = linear falloff from near to full radius; higher = stays fast longer, then drops.
+@export var slow_falloff_power: float = 1.5
+## Responsiveness (per real second) when slowing down / speeding back up.
+@export var slow_in_rate: float = 25.0
+@export var slow_out_rate: float = 10.0
+## Safety valve: after this many real seconds of heavy slow-mo (below heavy threshold),
+## time recovers until the danger clears.
+@export var slow_max_heavy_seconds: float = 2.0
+@export var slow_heavy_threshold: float = 0.5
+## Time scale while someone holds a caught shot (aim window).
+@export var slow_catch_scale: float = 0.2
+## Winning blow: this scale for this many real seconds (after its hitstop).
+@export var killcam_scale: float = 0.2
+@export var killcam_seconds: float = 0.5
+@export_group("")
+
 ## Players below this y die (fell out of the level).
 @export var kill_y: float = 1000.0
 ## Stock mode: lives per player (0 = off; then kills_to_win decides the match). The last
@@ -96,6 +123,10 @@ var frozen: bool = false
 ## Ticks left in the start countdown (players can't act).
 var countdown_left: int = 0
 var _last_minor_hitstop_tick: int = -1000
+## Slow motion (sim): real seconds of heavy slow-mo, safety valve tripped, killcam left.
+var _slow_heavy_time: float = 0.0
+var _slow_exhausted: bool = false
+var _killcam_left: float = 0.0
 
 # --- Match stats (per player, for the results screen; never affect gameplay) ---
 var stat_kills: Array[int] = []
@@ -112,13 +143,14 @@ var pickups: PickupManager
 var turrets: TurretManager
 
 ## Simulation pacing: sim ticks per physics frame (1 = normal speed, 0.05 = nearly
-## frozen). Set by SlowMotion. This only changes WHEN step() runs in real time, never what
-## a step does, so the simulation stays deterministic. Engine.time_scale is NOT used for
-## this, because Godot keeps running 60 physics ticks per real second and only scales
-## `delta`, which a fixed-step sim ignores.
+## frozen). It is simulation state, computed at the end of each step
+## (_update_time_scale), and it paces WHEN step() runs in real time (the roll also reads
+## it for its slow-mo resistance). Engine.time_scale is NOT used for this, because Godot
+## keeps running 60 physics ticks per real second and only scales `delta`, which a
+## fixed-step sim ignores.
 var time_scale: float = 1.0
 var _pace_accum: float = 0.0
-## Visual only: how slowed time is, 0 (normal) .. 1 (SlowMotion.min_scale). Set by SlowMotion.
+## Visual only: how slowed time is, 0 (normal) .. 1 (slow_min_scale). Set by SlowMotion.
 var slowmo_amount: float = 0.0
 
 var spawn_points: Array[Vector2] = []
@@ -291,6 +323,115 @@ func step(inputs: Array[PlayerInput]) -> void:
 	for p: Player in players:
 		if p.alive and p.global_position.y > kill_y:
 			kill_player(p)
+	_update_time_scale()
+
+
+## Proximity slow motion, catch window, killcam and safety valve (see the "Slow motion"
+## exports). Deterministic: reads only simulation state.
+func _update_time_scale() -> void:
+	var normal: float = normal_time_scale
+	var real_dt: float = Tick.DT / maxf(time_scale, 0.05)  # real seconds this tick took
+	var target: float = _proximity_target()
+	if target < slow_heavy_threshold:
+		_slow_heavy_time += real_dt
+		if _slow_heavy_time > slow_max_heavy_seconds:
+			_slow_exhausted = true
+	else:
+		_slow_heavy_time = 0.0
+		_slow_exhausted = false
+	if _slow_exhausted:
+		target = normal
+	for pl: Player in players:
+		if pl.alive and pl.action == Player.Action.HOLDING:
+			target = minf(target, slow_catch_scale)
+	if _killcam_left > 0.0:
+		_killcam_left -= real_dt
+		target = minf(target, killcam_scale)
+	var rate: float = slow_in_rate if target < time_scale else slow_out_rate
+	time_scale = lerpf(time_scale, target, 1.0 - exp(-rate * real_dt))
+	if absf(time_scale - normal) < 0.01 and target == normal:
+		time_scale = normal
+
+
+## Slowest time scale demanded by any projectile near a player it can hit (grabbing /
+## invulnerable players don't count). Also marks each projectile's share (slowmo_cause,
+## visual: only those get the circle).
+func _proximity_target() -> float:
+	var normal: float = normal_time_scale
+	var slowest: float = normal
+	var span: float = maxf(normal - slow_min_scale, 0.001)
+	for p: Projectile in projectiles.projectiles:
+		p.slowmo_cause = 0.0
+		if not p.alive or p.state == Projectile.State.HELD:
+			continue
+		for pl: Player in players:
+			if not pl.alive or pl.player_id == p.owner_id or pl.is_invulnerable() \
+					or pl.action == Player.Action.GRAB_ACTIVE or pl.action == Player.Action.HOLDING:
+				continue
+			var dist: float = pl.global_position.distance_to(p.position)
+			if dist >= slow_near_radius:
+				continue
+			var t: float = clampf((dist - slow_full_radius) / maxf(slow_near_radius - slow_full_radius, 0.001), 0.0, 1.0)
+			var full: float = lerpf(slow_min_scale, normal, pow(t, slow_falloff_power))
+			var slow: float = lerpf(normal, full, p.slowmo_factor)
+			slowest = minf(slowest, slow)
+			p.slowmo_cause = maxf(p.slowmo_cause, clampf((normal - slow) / span, 0.0, 1.0))
+	return slowest
+
+
+## Rollback: everything step() depends on, as plain data.
+func save_state() -> Dictionary:
+	var player_data: Array = []
+	for p: Player in players:
+		player_data.append(p.save_state())
+	var carried: Array = []
+	for c: PlayerInput in _carried:
+		carried.append(c.to_array())
+	return {
+		"w": [tick, hitstop_ticks, match_winner, results_delay_left, frozen, countdown_left,
+			_last_minor_hitstop_tick, rng.state, time_scale, _slow_heavy_time, _slow_exhausted,
+			_killcam_left],
+		# stat_damage is left out on purpose: it's counted by a signal handler (blocked while
+		# re-simulating), so it may differ between machines; it never affects gameplay.
+		"s": [scores.duplicate(), lives.duplicate(), stat_kills.duplicate(), stat_deaths.duplicate(),
+			stat_best_chain.duplicate()],
+		"c": carried,
+		"p": player_data,
+		"pr": projectiles.save_state(),
+		"pk": pickups.save_state(),
+		"t": turrets.save_state(),
+	}
+
+
+func load_state(data: Dictionary) -> void:
+	var w: Array = data["w"]
+	tick = w[0]
+	hitstop_ticks = w[1]
+	match_winner = w[2]
+	results_delay_left = w[3]
+	frozen = w[4]
+	countdown_left = w[5]
+	_last_minor_hitstop_tick = w[6]
+	rng.state = w[7]
+	time_scale = w[8]
+	_slow_heavy_time = w[9]
+	_slow_exhausted = w[10]
+	_killcam_left = w[11]
+	var st: Array = data["s"]
+	scores.assign(st[0])
+	lives.assign(st[1])
+	stat_kills.assign(st[2])
+	stat_deaths.assign(st[3])
+	stat_best_chain.assign(st[4])
+	var carried: Array = data["c"]
+	for i: int in mini(carried.size(), _carried.size()):
+		_carried[i] = PlayerInput.from_array(carried[i])
+	var player_data: Array = data["p"]
+	for i: int in mini(player_data.size(), players.size()):
+		players[i].load_state(player_data[i])
+	projectiles.load_state(data["pr"])
+	pickups.load_state(data["pk"])
+	turrets.load_state(data["t"])
 
 
 ## `minor` freezes (ordinary hits) are skipped if another minor freeze happened in the
@@ -423,6 +564,7 @@ func kill_player(p: Player) -> void:
 			if left.size() <= 1 and players.size() > 1:
 				match_winner = left[0] if left.size() == 1 else (killer if killer >= 0 else 0)
 				results_delay_left = results_delay_ticks
+				_killcam_left = killcam_seconds
 				match_won.emit(match_winner)
 		return
 	if kills_to_win > 0 and match_winner < 0:
@@ -430,6 +572,7 @@ func kill_player(p: Player) -> void:
 			if scores[i] >= kills_to_win:
 				match_winner = i
 				results_delay_left = results_delay_ticks
+				_killcam_left = killcam_seconds
 				match_won.emit(i)
 				break
 

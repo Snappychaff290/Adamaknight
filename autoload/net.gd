@@ -2,15 +2,20 @@ extends Node
 ## Autoload "Net": online play. One player hosts a lobby, others join it by its id
 ## (a Steam lobby id, or an IP for LAN). Then the host starts a match for everyone.
 ##
-## Netcode: delay-based LOCKSTEP through the host. Every machine runs the same
-## deterministic GameWorld. Each tick ("frame") of input is:
-##   1. sampled on its own machine INPUT_DELAY frames ahead and sent to the host,
-##   2. collected by the host, which steps frame f only when it has everyone's input
-##      for f, and broadcasts the whole frame (all inputs + the time scale it used),
-##   3. stepped by every client in order as frames arrive.
-## The host also sends its time scale (slow motion is computed in real time on the host),
-## so the roll's slow-mo resistance plays out identically everywhere. Every
-## CHECKSUM_EVERY frames clients send a state hash; a mismatch shows "DESYNC".
+## Netcode: ROLLBACK. Every machine runs the same deterministic GameWorld and paces it
+## like offline play. Each frame:
+##   - your own input is applied almost immediately (INPUT_DELAY frames, small) and sent
+##     to everyone (clients send to the host, which relays it to the other clients);
+##   - inputs that haven't arrived yet are PREDICTED (the player keeps doing what they
+##     last did; presses aren't repeated);
+##   - when a real input arrives that differs from the prediction, the world is restored
+##     to the snapshot before that frame (GameWorld.save_state / load_state) and the
+##     frames since are re-simulated with the real input, with world signals blocked so
+##     effects don't repeat.
+## A machine never runs more than MAX_ROLLBACK frames past the inputs it has, and one
+## that is ahead of the others waits a frame now and then (time sync). Every
+## CHECKSUM_EVERY frames each machine hashes a fully confirmed snapshot; a mismatch with
+## the host shows "DESYNC".
 ##
 ## Simulation never reads this; it only feeds GameWorld.step().
 
@@ -24,10 +29,13 @@ signal desync_detected(frame: int)
 enum Backend { STEAM, LAN }
 enum State { OFFLINE, CONNECTING, LOBBY, IN_MATCH }
 
-const INPUT_DELAY: int = 3
+## Frames between pressing a button and it taking effect (everywhere). Small: rollback
+## hides the rest of the latency.
+const INPUT_DELAY: int = 2
+## Furthest a machine may run ahead of the inputs it has (frames it may have to redo).
+const MAX_ROLLBACK: int = 10
 const CHECKSUM_EVERY: int = 120
-## Clients step up to this many buffered frames per physics frame to catch up.
-const MAX_CATCH_UP: int = 3
+const PING_EVERY_MS: int = 1000
 
 var state: State = State.OFFLINE
 var is_host: bool = false
@@ -45,19 +53,35 @@ var local_index: int = 0
 var _transport: NetTransport
 var _host_peer: int = 0
 
-# --- Lockstep state (per match) ---
+## Round-trip time in ms (client: to the host; host: worst client). For the HUD.
+var ping_ms: int = 0
+## Frames re-simulated by the last rollback (for the HUD).
+var rollback_frames: int = 0
+
+# --- Rollback state (per match) ---
 ## Next frame to simulate.
 var _frame: int = 0
-## Next frame this machine will produce local input for.
-var _next_input_frame: int = 0
-## Host: per player index, frame -> input array.
+## Per player index: frame -> confirmed input array (PlayerInput.to_array()).
 var _inputs: Array[Dictionary] = []
-## Client: frame -> frame message, waiting to be stepped.
-var _frames: Dictionary = {}
+## Per player index: newest frame whose input is confirmed (inputs arrive in order).
+var _confirmed: Array[int] = []
+## frame -> the input arrays actually used to simulate it (predicted or real).
+var _used: Dictionary = {}
+## frame -> world snapshot taken just BEFORE simulating it.
+var _snapshots: Dictionary = {}
+## Earliest frame that was simulated with a wrong prediction (-1 = none).
+var _rollback_to: int = -1
 ## Local presses accumulated between produced inputs (so quick taps aren't lost).
 var _pending := PlayerInput.new()
-## Host: frame -> own checksum (to compare with clients').
-var _sums: Dictionary = {}
+## Checksums by frame: our own, and (host) the ones clients sent.
+var _sums_local: Dictionary = {}
+var _sums_remote: Dictionary = {}
+var _next_sum: int = CHECKSUM_EVERY
+var _last_ping_ms: int = 0
+## Host: peer -> last round trip.
+var _peer_ping: Dictionary = {}
+## Time sync: frames to wait before another catch-up pause is allowed.
+var _sync_cooldown: int = 0
 
 
 func _process(_delta: float) -> void:
@@ -302,19 +326,32 @@ func _on_message(from: int, msg: Dictionary) -> void:
 			_enter_lobby_screen()
 		# --- match
 		"in":
+			if state != State.IN_MATCH:
+				return
+			var who: int = int(msg["p"])
 			if is_host:
-				var index: int = _index_of(from)
-				if index >= 0:
-					_inputs[index][int(msg["f"])] = msg["i"]
-		"fr":
-			if not is_host:
-				_frames[int(msg["f"])] = msg
+				# Relay to the other clients (not back to the sender).
+				var data: PackedByteArray = var_to_bytes(msg)
+				for r: Dictionary in roster:
+					var peer: int = int(r["peer"])
+					if peer != from and peer != _transport.my_id():
+						_transport.send(peer, data)
+			_receive_input(who, int(msg["f"]), msg["i"])
+		"ping":
+			_send(from, {"t": "pong", "ms": msg["ms"]})
+		"pong":
+			var rtt: int = Time.get_ticks_msec() - int(msg["ms"])
+			if is_host:
+				_peer_ping[from] = rtt
+				ping_ms = 0
+				for v: Variant in _peer_ping.values():
+					ping_ms = maxi(ping_ms, int(v))
+			else:
+				ping_ms = rtt
 		"sum":
 			if is_host:
-				var f: int = int(msg["f"])
-				if _sums.has(f) and int(_sums[f]) != int(msg["h"]):
-					_broadcast({"t": "desync", "f": f})
-					desync_detected.emit(f)
+				_sums_remote[int(msg["f"])] = int(msg["h"])
+				_compare_sums()
 		"desync":
 			desync_detected.emit(int(msg["f"]))
 
@@ -382,18 +419,25 @@ func _begin_match(settings: Dictionary) -> void:
 	GameSession.stock_lives = int(settings["stock"])
 	GameSession.item_enabled.assign(settings["items"])
 	GameSession.item_frequency = int(settings["freq"])
-	# Lockstep reset. The first INPUT_DELAY frames have no input from anyone.
+	# Rollback reset. The first INPUT_DELAY frames have no input from anyone.
 	_frame = 0
-	_next_input_frame = INPUT_DELAY
-	_frames.clear()
-	_sums.clear()
+	_used.clear()
+	_snapshots.clear()
+	_rollback_to = -1
+	_sums_local.clear()
+	_sums_remote.clear()
+	_next_sum = CHECKSUM_EVERY
 	_pending = PlayerInput.new()
 	_inputs.clear()
+	_confirmed.clear()
 	for i: int in roster.size():
 		var buffer: Dictionary = {}
 		for f: int in INPUT_DELAY:
 			buffer[f] = PlayerInput.new().to_array()
 		_inputs.append(buffer)
+		_confirmed.append(INPUT_DELAY - 1)
+	rollback_frames = 0
+	_sync_cooldown = 0
 	state = State.IN_MATCH
 	GameSession.start_online_match()
 
@@ -403,81 +447,176 @@ func drive(world: GameWorld) -> void:
 	_pump()
 	if state != State.IN_MATCH:
 		return
-	_produce_local_input(world)
-	if is_host:
-		_host_step(world)
-	else:
-		_client_step(world)
-
-
-func _produce_local_input(world: GameWorld) -> void:
-	var me: Player = world.get_player(local_index)
-	if me == null:
-		return
-	var device: int = GameSession.slot_devices[0]
-	var sampled: PlayerInput = world.sampler.sample(device, me.global_position, world)
-	sampled.merge_presses_from(_pending)
-	_pending = sampled
-	# One new input per physics frame, at most INPUT_DELAY frames ahead of the simulation.
-	if _next_input_frame > _frame + INPUT_DELAY:
-		return
-	var data: Array = _pending.to_array()
-	_pending.clear_presses()
-	if is_host:
-		_inputs[local_index][_next_input_frame] = data
-	else:
-		_send(_host_peer, {"t": "in", "f": _next_input_frame, "i": data})
-	_next_input_frame += 1
-
-
-## Host: pace like offline play (time scale accumulator; hitstop steps every frame), but
-## only step when every player's input for the frame has arrived.
-func _host_step(world: GameWorld) -> void:
+	_sample_local(world)
+	_ping()
+	# Pace exactly like offline play: hitstop steps every frame, otherwise the time-scale
+	# accumulator decides (time_scale is simulation state, so everyone paces alike).
 	var due: bool = world.hitstop_ticks > 0
 	if not due:
 		world._pace_accum += clampf(world.time_scale, 0.0, 1.0)
 		due = world._pace_accum >= 1.0
 	if not due:
 		return
-	for buffer: Dictionary in _inputs:
-		if not buffer.has(_frame):
-			world._pace_accum = minf(world._pace_accum, 1.0)
-			return  # still waiting for someone's input: stall
+	var slowest: int = _slowest_remote()
+	if _frame - slowest > MAX_ROLLBACK:
+		world._pace_accum = minf(world._pace_accum, 1.0)
+		return  # too far ahead of what we know about the others: wait for their inputs
+	# Time sync: if we're clearly ahead of the slowest machine, sit out a frame now and
+	# then so both run at the same frame (otherwise we'd rollback more and more).
+	if _sync_cooldown > 0:
+		_sync_cooldown -= 1
+	var remote_now: float = float(slowest - INPUT_DELAY) + float(ping_ms) * 0.5 / (1000.0 / 60.0)
+	if float(_frame) - remote_now > 2.0 and _sync_cooldown == 0:
+		_sync_cooldown = 3
+		world._pace_accum = minf(world._pace_accum, 1.0)
+		return
 	if world.hitstop_ticks == 0:
 		world._pace_accum = minf(world._pace_accum - 1.0, 1.0)
-	var all: Array = []
-	for buffer: Dictionary in _inputs:
-		all.append(buffer[_frame])
-		buffer.erase(_frame)
-	var frame: Dictionary = {"t": "fr", "f": _frame, "ts": world.time_scale, "i": all}
-	_broadcast(frame)
-	_apply_frame(world, frame)
-
-
-## Client: step frames in order as they arrive (a few at once when behind).
-func _client_step(world: GameWorld) -> void:
-	var steps: int = 1 if _frames.size() <= INPUT_DELAY else MAX_CATCH_UP
-	for k: int in steps:
-		if not _frames.has(_frame):
-			return
-		var frame: Dictionary = _frames[_frame]
-		_frames.erase(_frame)
-		_apply_frame(world, frame)
-
-
-func _apply_frame(world: GameWorld, frame: Dictionary) -> void:
-	world.time_scale = float(frame["ts"])
-	var inputs: Array[PlayerInput] = []
-	for data: Variant in frame["i"]:
-		inputs.append(PlayerInput.from_array(data))
-	world.step(inputs)
+	_produce_local_input()
+	_do_rollback(world)
+	_simulate(world, _frame)
 	_frame += 1
-	if _frame % CHECKSUM_EVERY == 0:
-		var h: int = world.state_checksum()
+	_check_sum()
+	_prune(slowest)
+
+
+## Every physics frame: sample this machine's player and keep its presses until used.
+func _sample_local(world: GameWorld) -> void:
+	var me: Player = world.get_player(local_index)
+	if me == null:
+		return
+	var sampled: PlayerInput = world.sampler.sample(GameSession.slot_devices[0], me.global_position, world)
+	sampled.merge_presses_from(_pending)
+	_pending = sampled
+
+
+## Our input for frame _frame + INPUT_DELAY: store it and send it to everyone.
+func _produce_local_input() -> void:
+	var f: int = _frame + INPUT_DELAY
+	if f <= _confirmed[local_index]:
+		return
+	var data: Array = _pending.to_array()
+	_pending.clear_presses()
+	_inputs[local_index][f] = data
+	_confirmed[local_index] = f
+	var msg: Dictionary = {"t": "in", "p": local_index, "f": f, "i": data}
+	if is_host:
+		_broadcast(msg)
+	else:
+		_send(_host_peer, msg)
+
+
+## A remote player's real input for frame f arrived.
+func _receive_input(who: int, f: int, data: Array) -> void:
+	if who < 0 or who >= _inputs.size() or who == local_index or f <= _confirmed[who]:
+		return
+	_inputs[who][f] = data
+	_confirmed[who] = f
+	if f < _frame and _used.has(f):
+		var used: Array = _used[f]
+		if used[who] != data:
+			_rollback_to = f if _rollback_to < 0 else mini(_rollback_to, f)
+
+
+## Re-simulate from the first mispredicted frame with the real inputs (no effects).
+func _do_rollback(world: GameWorld) -> void:
+	rollback_frames = 0
+	if _rollback_to < 0:
+		return
+	var from: int = _rollback_to
+	_rollback_to = -1
+	if not _snapshots.has(from):
+		push_warning("Rollback to frame %d impossible (no snapshot)" % from)
+		return
+	world.load_state(_snapshots[from])
+	world.set_block_signals(true)
+	for f: int in range(from, _frame):
+		_simulate(world, f)
+	world.set_block_signals(false)
+	rollback_frames = _frame - from
+
+
+## Snapshot, then step frame f with real inputs where known, predictions otherwise.
+func _simulate(world: GameWorld, f: int) -> void:
+	_snapshots[f] = world.save_state()
+	var used: Array = []
+	var inputs: Array[PlayerInput] = []
+	for i: int in _inputs.size():
+		var data: Array = _input_for(i, f)
+		used.append(data)
+		inputs.append(PlayerInput.from_array(data))
+	_used[f] = used
+	world.step(inputs)
+
+
+## Real input if we have it; otherwise predict: keep holding what was held, same aim and
+## movement, but don't repeat presses.
+func _input_for(i: int, f: int) -> Array:
+	var buffer: Dictionary = _inputs[i]
+	if buffer.has(f):
+		return buffer[f]
+	var last: Array = (buffer.get(_confirmed[i], PlayerInput.new().to_array()) as Array).duplicate()
+	if last.size() >= 9:
+		last[8] = 0
+	return last
+
+
+## Newest frame for which EVERY remote player's input is confirmed.
+func _slowest_remote() -> int:
+	var slowest: int = 1 << 30
+	for i: int in _confirmed.size():
+		if i != local_index:
+			slowest = mini(slowest, _confirmed[i])
+	return slowest if slowest != 1 << 30 else _frame
+
+
+## Desync check: once all inputs before frame _next_sum are confirmed (and no rollback is
+## pending), the snapshot of that frame is final on every machine: hash and compare it.
+func _check_sum() -> void:
+	if _rollback_to >= 0 or _frame <= _next_sum or _slowest_remote() < _next_sum - 1:
+		return
+	if _snapshots.has(_next_sum):
+		var h: int = hash(_snapshots[_next_sum])
 		if is_host:
-			_sums[_frame] = h
-			for f: Variant in _sums.keys():
-				if int(f) < _frame - CHECKSUM_EVERY * 10:
-					_sums.erase(f)
+			_sums_local[_next_sum] = h
+			_compare_sums()
 		else:
-			_send(_host_peer, {"t": "sum", "f": _frame, "h": h})
+			_send(_host_peer, {"t": "sum", "f": _next_sum, "h": h})
+	_next_sum += CHECKSUM_EVERY
+
+
+func _compare_sums() -> void:
+	for f: Variant in _sums_remote.keys():
+		if _sums_local.has(f):
+			if int(_sums_local[f]) != int(_sums_remote[f]):
+				_broadcast({"t": "desync", "f": int(f)})
+				desync_detected.emit(int(f))
+			_sums_remote.erase(f)
+
+
+## Drop snapshots / used inputs that can't be rolled back to any more.
+func _prune(slowest: int) -> void:
+	var keep_from: int = mini(slowest + 1, _next_sum)
+	for f: Variant in _snapshots.keys():
+		if int(f) < keep_from:
+			_snapshots.erase(f)
+			_used.erase(f)
+	for i: int in _inputs.size():
+		var buffer: Dictionary = _inputs[i]
+		for f: Variant in buffer.keys():
+			if int(f) < mini(keep_from, _confirmed[i]) - 1:
+				buffer.erase(f)
+	for f: Variant in _sums_local.keys():
+		if int(f) < _frame - CHECKSUM_EVERY * 10:
+			_sums_local.erase(f)
+
+
+func _ping() -> void:
+	var now: int = Time.get_ticks_msec()
+	if now - _last_ping_ms < PING_EVERY_MS:
+		return
+	_last_ping_ms = now
+	if is_host:
+		_broadcast({"t": "ping", "ms": now})
+	else:
+		_send(_host_peer, {"t": "ping", "ms": now})

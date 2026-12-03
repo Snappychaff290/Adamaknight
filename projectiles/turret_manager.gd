@@ -45,6 +45,24 @@ func set_turrets(points: Array[Vector2], kinds: Array[int]) -> void:
 		turrets.append(t)
 
 
+## Rollback snapshot.
+func save_state() -> Array:
+	var out: Array = []
+	for t: Turret in turrets:
+		out.append([t.cooldown_left, t.target_id, t.aim, t.hits, t.stunned_left])
+	return out
+
+
+func load_state(data: Array) -> void:
+	for i: int in mini(data.size(), turrets.size()):
+		var td: Array = data[i]
+		turrets[i].cooldown_left = td[0]
+		turrets[i].target_id = td[1]
+		turrets[i].aim = td[2]
+		turrets[i].hits = td[3]
+		turrets[i].stunned_left = td[4]
+
+
 func tick(players: Array[Player]) -> void:
 	for t: Turret in turrets:
 		if t.stunned_left > 0:

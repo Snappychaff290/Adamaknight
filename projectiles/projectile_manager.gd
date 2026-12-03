@@ -95,9 +95,13 @@ extends Node2D
 @export var grenade_rest_speed: float = 40.0
 ## A roll shield bats a grenade back toward its thrower at speed x this (at least throw speed).
 @export var grenade_bat_speed_mult: float = 1.2
-## Bouncing off a player's body: fraction of the speed into the body that comes back out,
-## and how much of that impact pushes the player (momentum transfer).
-@export var grenade_body_restitution: float = 0.5
+## Bouncing off a player's body (a soft thud, not a wall bounce): fraction of the speed
+## INTO the body that comes back out, fraction of the speed ALONG the body that's kept,
+## how much of the player's own velocity it picks up, and how much of the impact pushes
+## the player (momentum transfer).
+@export var grenade_body_restitution: float = 0.2
+@export var grenade_body_friction: float = 0.45
+@export var grenade_body_carry: float = 0.6
 @export var grenade_body_push_mult: float = 0.35
 ## Your own grenade only bounces off you after this many ticks (so it can leave your hand).
 @export var grenade_owner_bump_delay_ticks: int = 20
@@ -237,6 +241,54 @@ func slowmo_chance(damage: int) -> float:
 func _roll_slowmo(p: Projectile, damage: int) -> void:
 	if world.rng.randf() >= slowmo_chance(damage):
 		p.slowmo_factor = 0.0
+
+
+## Rollback snapshot: id counter, beam sweeps and every projectile's fields.
+func save_state() -> Array:
+	var sweep_data: Array = []
+	for sw: BeamSweep in sweeps:
+		sweep_data.append([sw.player_id, sw.original_owner_id, sw.weapon_id, sw.damage, sw.ticks_left, sw.hit_ids.duplicate()])
+	var shots: Array = []
+	for p: Projectile in projectiles:
+		shots.append(p.save_state())
+	return [_next_id, sweep_data, shots]
+
+
+## Restores a snapshot. Projectile nodes are matched by id: kept and updated, created when
+## missing (e.g. one that had been removed), freed when they don't exist in the snapshot.
+func load_state(data: Array) -> void:
+	_next_id = data[0]
+	sweeps.clear()
+	for sd: Array in data[1]:
+		var sw := BeamSweep.new()
+		sw.player_id = sd[0]
+		sw.original_owner_id = sd[1]
+		sw.weapon_id = sd[2]
+		sw.damage = sd[3]
+		sw.ticks_left = sd[4]
+		sw.hit_ids.assign(sd[5])
+		sweeps.append(sw)
+	var by_id: Dictionary = {}
+	for p: Projectile in projectiles:
+		by_id[p.id] = p
+	var restored: Array[Projectile] = []
+	var id_index: int = Projectile.SAVED_FIELDS.find(&"id")
+	var pos_index: int = Projectile.SAVED_FIELDS.find(&"position")
+	for shot: Array in data[2]:
+		var id: int = shot[id_index]
+		var p: Projectile = by_id.get(id, null)
+		if p != null:
+			by_id.erase(id)
+			p.load_state(shot)
+		else:
+			p = Projectile.new()
+			p.load_state(shot)
+			add_child(p)
+		p.render_prev = shot[pos_index]
+		restored.append(p)
+	for leftover: Projectile in by_id.values():
+		leftover.queue_free()
+	projectiles = restored
 
 
 func store_render_prev() -> void:
@@ -458,7 +510,7 @@ func _grenade_bump(p: Projectile, pl: Player, contact: Vector2) -> bool:
 		into_speed = -absf(pl.velocity.x) * 0.5 - 20.0  # walked into a resting grenade
 	var rel_into: Vector2 = normal * into_speed
 	var rel_along: Vector2 = rel - rel_into
-	p.velocity = pl.velocity + rel_along * grenade_bounce_friction - rel_into * grenade_body_restitution
+	p.velocity = pl.velocity * grenade_body_carry + rel_along * grenade_body_friction - rel_into * grenade_body_restitution
 	if p.resting:
 		p.velocity.y = minf(p.velocity.y, -60.0)  # kicked: pops up a little
 	p.resting = false
