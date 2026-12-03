@@ -56,7 +56,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   order (`Player.load_frames`). One Pixelorama project with a tag per animation, exported
   with a folder per tag. Used so far (`Player.ANIM_FPS`, `_update_animation`): `idle`,
   `run` (speed follows running speed, reversed when running backward), `air` (airborne and
-  not rolling), `dive` (start of a
+  not rolling), `short` (crouch / slide; drawn 3 px shorter at the feet and 1 px at the
+  top, `Player.ANIM_FEET_LIFT` / `ANIM_HEAD_DROP`), `dive` (start of a
   ground roll, `roll_dive_ticks`; frames and a 90-degree forward tip are eased, fast then
   slow, and the first 2 frames are stretched slightly upward) and `roll` (squashed ~15% vertically in screen space via
   `ROLL_SQUASH` on a feet-pivot parent of the sprite; spun by
@@ -67,6 +68,15 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   `#00ff80` the chosen color itself, `#00fff0` darkest (`ARMOR_LIGHT` / `ARMOR_DARK` set
   the range). `#00ff00` is NOT armor: it's the joint marker. Match setup shows a live
   idle preview of each slot's knight in its color (`ui/knight_preview.gd`).
+- **Shield sprites:** `assets/sprites/player/shield/inside/` and `outside/` (one PNG
+  each, armor colors apply; the `shield` folder isn't an animation). Normally the INSIDE
+  view is drawn behind the body, nudged toward the back (`Player.SHIELD_BACK_OFFSET`); both views are stretched
+  vertically by `SHIELD_STRETCH`.
+  During a roll the OUTSIDE face is drawn over the back (`SHIELD_FRONT_OFFSET`, a bit
+  inside the collision's `SHIELD_OFFSET`),
+  squished horizontally (`SHIELD_FRONT_SQUISH`), spinning with the body and brightened
+  while it's blocking (`_update_shield_sprites`). The drawn shield is ~15x15; the blocking
+  box is still `SHIELD_SIZE` (5x26 + padding), generous on purpose.
 - **Gun sprites:** `assets/sprites/guns/<name>/` (first PNG; `Weapons.GUN_SPRITES` by
   weapon id: pellet = PELLET, revolver = LASER, beam = BEAM, plasma = ORB), drawn pointing
   right with the grip at the bottom-left pixel. `Weapons.draw_gun` rotates the sprite about
@@ -126,8 +136,12 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   - **ENERGY** (laser): a shield sends it straight back toward whoever fired it (no
     velocity inheritance).
   - **BEAM** (beam gun): hitscan; a shield throws it back out as a sweep.
-- **Inventory & ammo:** one gun at a time (`Player.MAX_WEAPONS` = 1; pickups are only
-  taken while unarmed, so throw your gun to swap). Stored in parallel arrays
+- **Inventory & ammo:** one gun at a time (`Player.MAX_WEAPONS` = 1). Pickups: grenades
+  are automatic (up to 3); a gun is automatic with empty hands; holding a gun, press
+  **INTERACT** (`PlayerInput.INTERACT`: E / arrows N / d-pad up or down) on a gun to SWAP:
+  yours drops there as a loose pickup keeping its ammo (`PickupManager._swap`;
+  `Player.interact_pressed` is set in simulate and read the same tick). A "SWAP" hint
+  shows over guns you can swap for. The d-pad no longer moves up/down (it's interact). Stored in parallel arrays
   (`weapon_ids`, `weapon_ammo`, `weapon_clips`). A gun has `clips` clips of `clip_size`
   rounds and reloads automatically (`reload_ticks`). When all are spent it is empty. Players
   (re)spawn with `GameWorld.start_weapons` and `start_throwables`. `PickupManager` spawns
@@ -135,7 +149,14 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
 - **Equip (fists / gun / throwables):** `Player.equipped` (`Equip.FISTS/GUN/THROWABLE`)
   decides what the shoot button does: punch, fire the gun, or throw a grenade. Buttons
   (`PlayerInput.EQUIP_*`): keyboard+mouse 1 / 2 / 3, arrows keyboard 8 / 9 / 0, gamepad
-  X / Y / B. Equipping something you don't carry is ignored. Picking up a gun with fists
+  X / Y / B. Equipping something you don't carry is ignored. Pressing equip-grenades again while
+  grenades are out cycles the grenade TYPE (`Player._cycle_throwable`: the next different
+  type moves to the front of `throwables`). Whenever the equipped slot or grenade type
+  changes, a small faded inventory row pops up above the head for
+  `INVENTORY_SHOW_SECONDS` (`_draw_inventory`, visual only): melee up-left (fists), gun in
+  the middle, grenades up-right (an icon + count per type, next type first;
+  `Player.throwable_counts()`, also used by the HUD line "FRAG 2 STICK 1"); the equipped one is brighter with a
+  bracket under it. Picking up a gun with fists
   out equips it; losing the gun falls back to fists; throwing the last grenade falls back
   to the gun, else fists (`_validate_equip`). `current_weapon()` is the gun IN HAND (null
   when holstered); `has_gun()` = carried at all. A holstered gun doesn't reload, can still
@@ -151,8 +172,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   (`grenade_bounce_*`) and comes to rest on floors (`resting`). The fuse
   (`fuse_left`, 2.5 s = 150 ticks, `Throwables.FUSE_TICKS`) starts at the throw and keeps
   running while caught. **Frag:** explodes only when the fuse runs out. It hits players'
-  bodies (`_body_rect`, the movement box) and bounces off them (`_grenade_bump`,
-  `grenade_body_restitution`), pushing them by `grenade_body_push_mult` of the impact; a
+  bodies (`_body_rect`, the movement box) and bounces off them (`_grenade_bump`: a
+  soft thud, `grenade_body_restitution` / `_friction` / `_carry`), pushing them by `grenade_body_push_mult` of the impact; a
   resting one gets kicked along by whoever walks into it; your own bounces off you after
   `grenade_owner_bump_delay_ticks`. **Stick:** also explodes on touching any player but its owner (even lying on the
   floor). The blast (`grenade_explosion_*`) hits everyone in range INCLUDING the owner and
@@ -174,7 +195,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   kick per airtime (`air_kicks`): it adds `air_kick_boost` along the body's own up
   direction (`Player.body_angle()`, so mid-roll it can push forward or sideways; upright
   it's a boost while rising / brake while falling) and a circular kick hitbox at the feet
-  (`kick_center()`, `air_kick_radius`) for `air_kick_active_ticks` that damages each player once. It is refilled on landing, wall sliding and wall jumping. It is
+  (`kick_center()`, `air_kick_radius`) for `air_kick_active_ticks` that damages each player once. It is refilled on landing, wall sliding and wall jumping, and by
+  landing the kick on another player (so hits can be chained in the air). It is
   skipped when the floor is close enough below that the
   buffered press will become a ground jump.
 - **Punch:** with fists equipped the shoot button punches along the aim
@@ -211,14 +233,14 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   holding a catch.
 - **Aim assist** (slight): aim bends toward an opponent it points within a few degrees of
   (`aim_assist_*` in PlayerTuning). It runs in the simulation, so it is deterministic.
-- **Slow motion** (`fx/slow_motion.gd`): the closer any projectile is to a player it can hit
-  (whatever its direction), the slower time runs, down to nearly a standstill (`min_scale`)
+- **Slow motion** (computed in the sim: `GameWorld._update_time_scale`; `fx/slow_motion.gd` is visuals): the closer any projectile is to a player it can hit
+  (whatever its direction), the slower time runs, down to nearly a standstill (`slow_min_scale`)
   inside `full_slow_radius`. Each projectile only has a chance to slow time, rolled once
   at spawn with the seeded RNG: its damage / 100 (50 damage = 50%, 100+ = always; thrown
   guns use their explosion damage; `ProjectileManager.slowmo_chance`). Grenades and
   beams never trigger it. A grab attempt never triggers it. A successful catch slows time to
-  `catch_scale` while the player holds the shot (aim window). At `grab_max_hold_ticks` the
-  shot is auto-thrown toward the aim and time returns to normal. A safety valve (`max_slow_seconds`) stops a hovering projectile
+  `slow_catch_scale` while the player holds the shot (aim window). At `grab_max_hold_ticks` the
+  shot is auto-thrown toward the aim and time returns to normal. A safety valve (`slow_max_heavy_seconds`) stops a hovering projectile
   from stalling the game. It sets `GameWorld.time_scale`, which only paces how often `step()`
   runs in real time, so the sim stays deterministic. **Do not use `Engine.time_scale` for
   gameplay slow-mo:** Godot keeps running 60 physics ticks per second and only scales
@@ -232,7 +254,18 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
 - **Crouch / slide:** holding down on the ground crouches at any speed, including standing
   still (`Player.sliding`). Input stops pushing and friction drops to `slide_friction`, so
   if you're moving it's a slide that keeps almost all momentum. It ends when down is
-  released or you leave the ground. Rolling during a slide rolls along it and adds `roll_ground_boost`.
+  released or you leave the ground. Visually (only): crouching and sliding use the
+  `short` animation (torso leans over; its art is shorter, so `ANIM_FEET_LIFT` /
+  `ANIM_HEAD_DROP` shift the sprite down and the helmet lower). Crouching still (|vx| <
+  `SLIDE_POSE_SPEED`) is the lowest profile: `crouch_still_hurtbox_size` (sim) and the
+  sprite compressed a bit more (`CROUCH_STILL_SQUASH`). A fast slide (|vx| >=
+  `Player.SLIDE_POSE_SPEED`) also sits the knight IN the shield: its outside face lies
+  flat under them, drawn over the legs (`SLIDE_SHIELD_POS`, `SLIDE_SHIELD_SCALE`).
+  Sliding faster than full sprint
+  speed (`max_run_speed x (1 + run_speed_bonus)`) throws sparks off the shield with a
+  flickering light (`fx/slide_sparks.gd`, visual only; more/hotter the faster); slower
+  slides only kick up dust. `SlideSparks.surface_sparks()` is the hook for per-material sparks later; if
+  sparks ever ignite flammable things, that logic must move into the simulation.  Rolling during a slide rolls along it and adds `roll_ground_boost`.
 - **Run build-up:** running one way on the ground raises the top run speed by up to
   `run_speed_bonus` over `run_build_ticks` (reset by stopping, reversing or being blocked;
   held in the air). The sprite leans into the direction of travel (`run_max_lean_degrees`).
@@ -244,9 +277,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
 - **Roll vs slow-mo:** the roll only partly slows down (`roll_slowmo_resistance`, 0.5 means
   halfway: roll speed = lerp(time_scale, 1, 0.5)). Roll progress is a float in roll ticks
   that can advance more than one per sim tick, and the shield collision sweeps every
-  45-degree step passed during the tick. Because of this, `GameWorld.time_scale` now affects
-  simulation results. Before adding netcode, compute it deterministically from sim state
-  (currently `SlowMotion` smooths it in real time).
+  45-degree step passed during the tick. Because of this, `GameWorld.time_scale` affects simulation
+  results, which is why it's computed in the sim (`_update_time_scale`).
 - **Game feel (all visual/audio only, in `fx/`):** `FxDirector` reacts to world signals with
   hit flash (full white ~2 frames), squash & stretch (`Player.visual_squash`), gun kick,
   oversized muzzle flash, bullet trails, `RingPop` impact pops, directional camera kicks and
@@ -263,8 +295,9 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   shield reflect `shield_hitstop_ticks` (2). Hitstop always runs in real time; slow motion
   never stretches it.
 - **Match flow:** `begin_countdown()` gives a "3, 2, 1, GO" (`countdown_ticks`, players
-  can't act). First to `kills_to_win` wins (`match_won`). The winning blow gets 20% speed
-  (`SlowMotion.killcam_*`), then after `results_delay_ticks` the world freezes and
+  can't act), shown by `ui/countdown_slam.gd`: huge pixel-font numbers that drop in from 3x,
+  slam with a squash-wobble, white flash, shake, impact streaks and a camera jolt. First to `kills_to_win` wins (`match_won`). The winning blow gets 20% speed
+  (`GameWorld.killcam_*`), then after `results_delay_ticks` the world freezes and
   `match_finished` opens `ResultsScreen` (kills, deaths, damage, best reflect chain;
   Rematch / Change level / Main menu). Stats live in `GameWorld.stat_*` and never affect
   gameplay.
@@ -308,21 +341,42 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   fails with "Error 127: The specified procedure could not be found". Fix: copy
   `addons/godotsteam/win64/steam_api64.dll` over the one in the Godot install folder (keep a
   backup), or use the standalone Godot from godotengine.org. Exported games are unaffected.
-- Autoload `Net` (`autoload/net.gd`): lobby roster (host first; each player brings P1's
-  color + helmet), host's match settings ("start" message: seed, level, mode, goal,
-  items), and **delay-based lockstep through the host**: inputs are produced
-  `INPUT_DELAY` frames ahead and sent to the host; the host steps frame f only when it
-  has every player's input for f and broadcasts the frame (all inputs + its
-  `time_scale`), clients step frames in order. While `GameWorld.net` is set,
-  `GameWorld._physics_process` hands stepping to `Net.drive()`. Each machine samples only
-  its own player (P1's device). Clients mirror the host's time scale (SlowMotion doesn't
-  compute it there). Every `CHECKSUM_EVERY` frames clients send
-  `GameWorld.state_checksum()`; a mismatch shows DESYNC on the HUD.
+- **Online rosters are per PLAYER:** each machine brings its whole party (entries
+  `{peer, local, ...}`; `Net._party_payload`, "hello"/"party" messages, `update_party()` on
+  any party/look change), and the host can ADD / REMOVE AI (`{ai: true, local: -1}`, owned
+  by the host). In a match a machine OWNS its players (`Net._owned`): it samples each human
+  on their device (`local_device_of`) and, on the host, runs a `BotController` per AI and
+  sends the AI's input like a player's (so rollback stays deterministic). Messages go to
+  each other machine once (`_remote_peers`).
+- Autoload `Net` (`autoload/net.gd`): lobby roster (host first), host's match settings
+  ("start" message: seed, level, mode, goal, items), and **rollback netcode**:
+  - Each machine paces the world like offline play and samples only its own player (P1's
+    device). Its input applies after `INPUT_DELAY` (2) frames and is sent to everyone
+    (clients -> host, host relays to the other clients).
+  - Missing remote inputs are predicted (last input, presses not repeated). When a real
+    input differs from what was used, the world is restored to the snapshot before that
+    frame (`GameWorld.save_state()` / `load_state()`) and re-simulated with
+    `set_block_signals(true)` (so effects/sounds don't repeat).
+  - Never more than `MAX_ROLLBACK` frames past the confirmed inputs; a machine that's
+    ahead pauses a frame now and then (time sync, uses ping).
+  - Every `CHECKSUM_EVERY` frames each machine hashes a fully confirmed snapshot; the host
+    compares; a mismatch shows DESYNC. HUD shows PING and ROLLBACK frames.
+  - While `GameWorld.net` is set, `GameWorld._physics_process` calls `Net.drive()`.
+- **Rollback rules for simulation code:** every piece of sim state must be in a
+  save/load: `Player.SAVED_FIELDS`, `Projectile.SAVED_FIELDS`, `ProjectileManager` /
+  `PickupManager` / `TurretManager.save_state()`, `GameWorld.save_state()` (tick, hitstop,
+  rng state, time scale + slow-mo state, scores, lives, kill stats, carried presses). **Add
+  new sim fields there.** The sim must not depend on signal handlers (they're blocked
+  during re-simulation) or on hidden engine state: players cache their floor/wall contacts
+  (`_floor`, `_wall`, `_wall_normal`) and use no floor snapping.
+- Slow motion (`time_scale`) is simulation state now (`GameWorld._update_time_scale`,
+  "Slow motion" exports); `SlowMotion` only mirrors it for visuals. Steam messages are sent
+  reliable + no-Nagle.
 - **Lobby screen:** a card per player (live `KnightPreview` in their color + helmet, ready
   tag). YOUR KNIGHT: COLOR / HELM change P1's look and send it to everyone
   (`Net.update_look`, "look" message). READY UP toggles `roster[i]["ready"]`
-  (`Net.set_ready`, "ready" message); the host can only START when 2+ players are all
-  ready (`Net.can_start`). Returning to the lobby after a match clears ready; a rematch
+  (`Net.set_ready`, "ready" message); the host's START (2+ players, `Net.can_start`) starts the
+  20 s launch countdown; everyone being ready skips the rest of it. Returning to the lobby after a match clears ready; a rematch
   doesn't need it.
 - Online: the pause menu doesn't pause; only the host can restart / rematch / go back to
   the lobby; anyone leaving ends the match (back to the ONLINE page with a message).
@@ -352,10 +406,46 @@ res://
 Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core/layers.gd`).
 
 ## Menus and levels
-- The main scene is `ui/main_menu.tscn`: title page -> **match setup** (Smash-style: 4 slots,
-  each HUMAN with an input device, AI, or OFF, plus an armor color; kills to win) -> level select; plus a
-  controls page. It stores choices in the `GameSession`
-  autoload and calls `GameSession.start_match()`, which loads `levels/arena.tscn`.
+- **The main scene is the HUB** (`levels/hub.tscn` / `hub.gd`): the menu is a level.
+  The player's knight runs around a hall (real GameWorld + Player, camera follow, FX) and
+  stands at a door and presses INTERACT (`DOORS`: name, x, action, color; drawn by
+  `levels/hub_decor.gd`, which shows a keycap / d-pad icon prompt over the door you're at):
+  CONTROLS, the LOBBY lever, PVP, TRAINING, WARDROBE, and a boarded-up "SOON" door for
+  future options. **PVP** = a couch match (match setup prefilled with the local party,
+  `GameSession.prefill_couch_setup`; alone you get an AI opponent) when the lever is OFF,
+  or the online lobby screen when it's ON. Match setup also has JOIN ONLINE BY ID.
+- **Local party:** pressing Start on a controller nobody in the party uses JOINS that
+  person (`GameSession.join_party`, `party_count`; slots 0..party_count-1 are HUMAN on their
+  devices) with their own knight in the hub; any party member can use doors with their
+  interact button; the wardrobe dresses whoever opened it (guests aren't saved). Pause >
+  DROP GUEST PLAYERS removes them. With 2+ in the party, P1 no longer auto-switches device. A door opens the old menu pages as an overlay
+  (`ui/main_menu.gd` with `hub_mode = true`: no title page, `open(page)`, "back to main"
+  closes it); while open the hub world pauses (`auto_sample_input = false`). Whatever device you touch drives the hub knight (P1).
+  Coming back from a match (`GameSession.menu_start_page` "levels" / "online") reopens
+  that page. New scripts in the hub are preloaded by path (no class-name dependency).
+- **Online hub:** the LOBBY lever (`_toggle_lobby`) opens/closes a public Steam lobby.
+  Members (joined via PVP door > JOIN) run around each other's hubs: every machine
+  runs its own hub and shares its knight ~20x/s (`Net.send_presence`, "pres" messages,
+  host relays); others are shown as puppet `Player`s added to the stage but NOT to the
+  world (never simulated), with name tags. Looks sync via the roster (wardrobe works for
+  everyone). The host's START (PVP door > lobby screen) begins a `Net.LAUNCH_SECONDS`
+  (20 s) launch countdown shown at the top for everyone ("cd" messages); the match starts
+  when it runs out or as soon as everyone has readied up (`Net._process`). Cancelable.
+  The lobby screen's "BACK TO HUB (STAY IN LOBBY)" / Esc returns to the hall without
+  leaving. Door prompts are icons: a keycap ("E"/"N") or a d-pad with UP lit.
+- **Wardrobe** (`ui/wardrobe.gd`): big live preview + COLOR / HELM for YOUR knight (P1's
+  look), re-dressing the hub knight live (`Player.apply_look`).
+- **Profile:** `GameSession.load_profile()` / `save_profile()` keep P1's color + helmet in
+  `user://profiles/<steam id>.cfg` (or `local.cfg` without Steam), so your knight follows
+  your Steam account; any change to P1's look (wardrobe, setup, online lobby) saves it.
+- **Options** (pause menu > OPTIONS, saved in `user://settings.cfg`): fullscreen, rumble,
+  volume, plus the controls list. `PauseMenu.hub` = hub flavour (Quit Game instead of
+  Restart / Back to hub).
+- The menu pages (`ui/main_menu.gd`): **match setup** (Smash-style: 4 slots, each HUMAN
+  with an input device, AI, or OFF, plus color + helmet; mode, goal, items) -> level
+  select; controls; items; online. Choices live in `GameSession`;
+  `GameSession.start_match()` loads `levels/arena.tscn`. The old standalone title menu
+  (`ui/main_menu.tscn`) still works but isn't the main scene.
 - `arena.gd` builds whatever `GameSession.current_level()` returns. Levels are `LevelDef`s
   created in `LevelLibrary` (one 640x360 screen each: solids, spawn points, pickup points,
   torches). To add a level, write a `_make_*()` function there and add it to `all()`; the
@@ -397,15 +487,22 @@ Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core
 - **Rumble** (`fx/rumble.gd`, hooked up in `FxDirector.setup`): human gamepad players
   feel hits (scaled by damage), reflects, catches, nearby explosions, kills/deaths, heavy
   gun shots and wall bounces. `Rumble.strength` = 0 turns it off.
-- **Kill moment** (`Hud`): a slash in the killer's color across the victim's position
-  (real time, through the kill freeze), and the killer's HUD name pops.
+- **HUD top bar** (`Hud`): per player a portrait (`ui/portrait.gd`: their idle frame's
+  shoulders + helmet in their armor color, framed in their color), then name/score,
+  health bar and inventory in a built-in 3x5 pixel font (`ui/pixel_text.gd`, one font
+  pixel = one layout pixel, so it matches the art). While a player is dead a big tilted
+  pixelated red X pops in over their portrait; the killer's name pops (double size,
+  white flash).
 - **Cartoon charm FX** (visual only; backlog of further ideas in `docs/charm_ideas.md`):
   - Death pop-apart (`fx/body_parts.gd`, from `Player.visual_parts()`): torso, two legs,
     helmet (pops highest and rolls away), arm and gun fly in the killing blow's direction,
     bounce, settle and stay for the round. `launch_chance` (25%): instead the whole knight
     flies off spinning and vanishes with a twinkle.
-  - Comic impact words (`fx/comic_text.gd`): BONK!/POW! on punches that hit, CLANG! on
-    reflects, KABOOM! on explosions, WHACK! on big hits (`FxDirector.big_hit_damage`).
+  - Comic impact words (`fx/comic_text.gd`), only SOMETIMES: hits roll
+    `word_base_chance + word_chance_per_damage x damage` (capped at `word_max_chance`),
+    with words, size and color by damage tier (light BONK!/TAP!, medium POW!/SMACK!, big
+    KAPOW!/WALLOP!; `medium_hit_damage`, `big_hit_damage`); explosions roll
+    `explosion_word_chance` for KABOOM!/KA-BLAM!/...; reflects always say CLANG!/TING!.
   - Dizzy stars after big hits (`Player.visual_dizzy`), helmet follow-through spring
     (`_update_helmet_lag`), gun wobble on pickup (`visual_gun_wobble`), jelly spawn bounce
     on pickups (`PickupManager._spawn_scale`).

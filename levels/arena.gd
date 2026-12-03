@@ -78,8 +78,9 @@ func _ready() -> void:
 		p.setup(i, Palette.slot_color(slot), world.spawn_points[i % world.spawn_points.size()], player_tuning)
 		world.add_player(p)
 		if online:
-			if i == Net.local_index:
-				world.set_device(i, GameSession.slot_devices[0])
+			var device: int = Net.local_device_of(i)
+			if device >= 0:
+				world.set_device(i, device)
 		elif GameSession.slot_kinds[slot] == GameSession.SlotKind.AI and not training:
 			world.set_bot(i, true)
 		else:

@@ -16,7 +16,7 @@ const BASE_ACTIONS := [
 	"move_left", "move_right", "move_up", "move_down",
 	"aim_left", "aim_right", "aim_up", "aim_down",
 	"jump", "shoot", "roll", "grab", "throw_weapon",
-	"equip_fists", "equip_gun", "equip_throwable",
+	"equip_fists", "equip_gun", "equip_throwable", "interact",
 ]
 
 

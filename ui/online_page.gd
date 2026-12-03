@@ -24,6 +24,8 @@ var _mode: Button
 var _goal: Button
 var _level: Button
 var _start: Button
+var _add_ai: Button
+var _remove_ai: Button
 var _leave: Button
 var _back: Button
 
@@ -130,15 +132,33 @@ func _ready() -> void:
 		GameSession.level_index = (GameSession.level_index + 1) % LevelLibrary.count()
 		_refresh())
 	rules.add_child(_level)
-	rules.add_child(MenuStyle.label("Items: as set in MATCH SETUP > ITEMS.", 8, MenuStyle.DIM))
+	var ai_row := HBoxContainer.new()
+	ai_row.add_theme_constant_override("separation", 4)
+	rules.add_child(ai_row)
+	_add_ai = MenuStyle.button("+ ADD AI", 113.0)
+	_add_ai.pressed.connect(func() -> void: Net.add_ai())
+	ai_row.add_child(_add_ai)
+	_remove_ai = MenuStyle.button("- REMOVE AI", 113.0)
+	_remove_ai.pressed.connect(func() -> void: Net.remove_ai())
+	ai_row.add_child(_remove_ai)
 	_start = MenuStyle.button("START MATCH", 230.0)
-	_start.pressed.connect(Net.start_match)
+	_start.pressed.connect(func() -> void:
+		if Net.countdown_left() >= 0.0:
+			Net.cancel_countdown()
+		else:
+			Net.start_countdown()
+		_refresh())
 	rules.add_child(_start)
 	_leave = MenuStyle.button("LEAVE LOBBY", 230.0)
 	_leave.pressed.connect(func() -> void:
 		Net.leave()
 		_refresh())
 	rules.add_child(_leave)
+	# Close this screen but stay in the lobby: run around the hub together until the host
+	# launches (or customize in the wardrobe).
+	var to_hub := MenuStyle.button("BACK TO HUB (STAY IN LOBBY)", 230.0)
+	to_hub.pressed.connect(func() -> void: back_requested.emit())
+	rules.add_child(to_hub)
 
 	var note := MenuStyle.label("You play with P1's color, helmet and input from MATCH SETUP.", 8, MenuStyle.DIM)
 	note.position = Vector2(40, 334)
@@ -155,6 +175,13 @@ func _ready() -> void:
 	elif not SteamTransport.available():
 		_status.text = "Steam: %s LAN / IP still works." % SteamTransport.ensure_steam()
 	_refresh()
+
+
+func _process(_delta: float) -> void:
+	if visible and _lobby_box != null and _lobby_box.visible and Net.is_host:
+		var left: float = Net.countdown_left()
+		if left >= 0.0:
+			_start.text = "CANCEL LAUNCH  (%d)" % ceili(left)  # live countdown on the button
 
 
 func focus_first() -> void:
@@ -174,7 +201,10 @@ func _player_card(index: int, r: Dictionary) -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 1)
 	card.add_child(box)
-	var name_label := MenuStyle.label("P%d%s" % [index + 1, " (host)" if index == 0 else ""], 8, col)
+	var tag_text: String = " (host)" if index == 0 else ""
+	if bool(r.get("ai", false)):
+		tag_text = " AI"
+	var name_label := MenuStyle.label("P%d%s" % [index + 1, tag_text], 8, col)
 	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(name_label)
 	var who := MenuStyle.label(str(r["name"]).left(10), 8, MenuStyle.TEXT)
@@ -232,13 +262,15 @@ func _refresh() -> void:
 	_helmet.text = "HELM:  %s" % (helmet.to_upper() if helmet != "" else "-")
 	_helmet.disabled = Player.helmet_names().size() < 2
 	var me_ready: bool = Net.is_ready(Net.my_index())
-	_ready_button.text = "READY!  (press to cancel)" if me_ready else "READY UP"
+	_ready_button.text = "READY!  (press to cancel)" if me_ready else "READY UP  (skips the wait)"
 	var ready_col: Color = Color(0.5, 1.0, 0.5) if me_ready else MenuStyle.TEXT
 	for state: String in ["font_color", "font_hover_color", "font_focus_color"]:
 		_ready_button.add_theme_color_override(state, ready_col)
 	var host: bool = Net.is_host
-	for b: Button in [_mode, _goal, _level, _start]:
+	for b: Button in [_mode, _goal, _level, _start, _add_ai, _remove_ai]:
 		b.visible = host
+	_add_ai.disabled = Net.roster.size() >= GameSession.MAX_PLAYERS
+	_remove_ai.disabled = Net.ai_count() == 0
 	if host:
 		_mode.text = "MODE:  %s" % GameSession.MODE_NAMES[GameSession.mode]
 		if GameSession.mode == GameSession.MatchMode.STOCK:
@@ -248,9 +280,10 @@ func _refresh() -> void:
 			_goal.text = "FIRST TO:  %s" % ("ENDLESS" if goal <= 0 else "%d KILLS" % goal)
 		_level.text = "LEVEL:  %s" % LevelLibrary.get_level(GameSession.level_index).display_name
 		_start.disabled = not Net.can_start()
+		var left: float = Net.countdown_left()
 		if Net.roster.size() < 2:
 			_start.text = "WAITING FOR PLAYERS..."
-		elif not Net.can_start():
-			_start.text = "WAITING FOR READY (%d/%d)" % [Net.ready_count(), Net.roster.size()]
+		elif left >= 0.0:
+			_start.text = "CANCEL LAUNCH  (%d)" % ceili(left)
 		else:
-			_start.text = "START MATCH"
+			_start.text = "START  (%ds COUNTDOWN)" % Net.LAUNCH_SECONDS

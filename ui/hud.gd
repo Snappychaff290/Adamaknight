@@ -6,13 +6,17 @@ const BAR_SIZE: Vector2 = Vector2(80, 4)
 const MARGIN: float = 12.0
 
 var world: GameWorld
-var _labels: Array[Label] = []
+var _labels: Array[PixelText] = []
 var _fills: Array[ColorRect] = []
 var _bar_x: Array[float] = []
 var _banner: Label
-var _weapon_labels: Array[Label] = []
+var _weapon_labels: Array[PixelText] = []
 var _arrows: Control
-var _countdown: Label
+## Loaded by path (not by class name) so it works even before Godot has registered the
+## CountdownSlam class.
+const COUNTDOWN_SLAM := preload("res://ui/countdown_slam.gd")
+var _countdown: COUNTDOWN_SLAM
+var _countdown_text: String = ""
 var _go_time: float = 0.0
 var _was_counting: bool = false
 ## Kill feed: newest last. Each entry fades out after KILL_FEED_SECONDS.
@@ -22,15 +26,12 @@ const KILL_FEED_SECONDS: float = 5.0
 const KILL_FEED_MAX: int = 4
 ## The world's PixelView (to place off-screen arrows); null = world drawn directly.
 var pixel_view: PixelView
-## Kill moment: a slash across the victim (layout position, killer color, seconds left).
-var _slash: Control
-var _slash_at: Vector2 = Vector2.ZERO
-var _slash_color: Color = Color.WHITE
-var _slash_time: float = 0.0
-var _slash_angle: float = 0.0
-const SLASH_SECONDS: float = 0.4
 ## Per-player label pop (killer's name punches up), seconds left.
 var _pop: Array[float] = []
+## Online: ping + rollback readout.
+var _net_label: Label
+var _rollback_peak: int = 0
+var _rollback_peak_time: float = 0.0
 
 
 func setup(game_world: GameWorld) -> void:
@@ -46,17 +47,24 @@ func _ready() -> void:
 	var column: float = (view.x - MARGIN * 2.0) / count
 	var bar_w: float = minf(BAR_SIZE.x, column - 12.0)
 	for p: Player in world.players:
-		var x: float = MARGIN + p.player_id * column
-		var label := Label.new()
-		label.add_theme_font_size_override("font_size", 8)
-		label.add_theme_color_override("font_color", p.color)
-		label.position = Vector2(x, 12)
-		label.size = Vector2(column - 4.0, 10)
+		var x: float = roundf(MARGIN + p.player_id * column)
+		# Profile picture (helmet + shoulders); a red X covers it while they're dead.
+		var portrait := Portrait.new()
+		portrait.setup(p)
+		portrait.position = Vector2(x, 8)
+		add_child(portrait)
+		var text_x: float = x + Portrait.SIZE.x + 4.0
+		bar_w = minf(BAR_SIZE.x, column - Portrait.SIZE.x - 10.0)
+		# Name / score line, all in the pixel font.
+		var label := PixelText.new()
+		label.color = p.color
+		label.position = Vector2(text_x, 9)
+		label.size = Vector2(column - Portrait.SIZE.x - 6.0, 6)
 		add_child(label)
 		_labels.append(label)
 		var bg := ColorRect.new()
 		bg.color = Color(0, 0, 0, 0.6)
-		bg.position = Vector2(x, 26)
+		bg.position = Vector2(text_x, 17)
 		bg.size = Vector2(bar_w, BAR_SIZE.y)
 		add_child(bg)
 		var fill := ColorRect.new()
@@ -66,15 +74,13 @@ func _ready() -> void:
 		add_child(fill)
 		_fills.append(fill)
 		_bar_x.append(bar_w)
-		var weapons := Label.new()
-		weapons.add_theme_font_size_override("font_size", 8)
-		weapons.add_theme_color_override("font_color", Color(1, 1, 1, 0.85))
-		weapons.position = Vector2(x, 32)
-		weapons.size = Vector2(column - 4.0, 10)
+		var weapons := PixelText.new()
+		weapons.color = Color(1, 1, 1, 0.85)
+		weapons.position = Vector2(text_x, 24)
+		weapons.size = Vector2(column - Portrait.SIZE.x - 6.0, 6)
 		add_child(weapons)
 		_weapon_labels.append(weapons)
 		_pop.append(0.0)
-		label.pivot_offset = Vector2(0, 5)
 
 	# Edge arrows pointing at players who are off screen (wide levels).
 	_arrows = Control.new()
@@ -83,14 +89,8 @@ func _ready() -> void:
 	_arrows.draw.connect(_draw_offscreen_arrows)
 	add_child(_arrows)
 
-	_countdown = Label.new()
-	_countdown.add_theme_font_size_override("font_size", 40)
-	_countdown.add_theme_color_override("font_color", Color(1, 0.9, 0.6))
-	_countdown.add_theme_color_override("font_outline_color", Color(0, 0, 0))
-	_countdown.add_theme_constant_override("outline_size", 6)
-	_countdown.position = Vector2(0, view.y * 0.32)
-	_countdown.size = Vector2(view.x, 50)
-	_countdown.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_countdown = COUNTDOWN_SLAM.new()
+	_countdown.size = view
 	_countdown.visible = false
 	add_child(_countdown)
 
@@ -108,13 +108,13 @@ func _ready() -> void:
 		add_child(desync)
 		Net.desync_detected.connect(func(frame: int) -> void:
 			desync.text = "DESYNC at frame %d: the games no longer match. Please report this." % frame)
-	world.player_died.connect(_on_player_died_slash)
-
-	_slash = Control.new()
-	_slash.size = view
-	_slash.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_slash.draw.connect(_draw_slash)
-	add_child(_slash)
+		_net_label = Label.new()
+		_net_label.add_theme_font_size_override("font_size", 8)
+		_net_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.45))
+		_net_label.position = Vector2(view.x - MARGIN - 140.0, view.y - 12)
+		_net_label.size = Vector2(140, 10)
+		_net_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		add_child(_net_label)
 
 	_banner = Label.new()
 	_banner.add_theme_font_size_override("font_size", 24)
@@ -136,9 +136,14 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_arrows.queue_redraw()
-	if _slash_time > 0.0:
-		_slash_time = maxf(_slash_time - delta, 0.0)
-	_slash.queue_redraw()
+	if _net_label != null:
+		# Show the biggest rollback of the last second (one frame's value flickers).
+		_rollback_peak_time += delta
+		if Net.rollback_frames > _rollback_peak or _rollback_peak_time > 1.0:
+			_rollback_peak = Net.rollback_frames if _rollback_peak_time <= 1.0 else maxi(Net.rollback_frames, 0)
+			if _rollback_peak_time > 1.0:
+				_rollback_peak_time = 0.0
+		_net_label.text = "PING %d ms   ROLLBACK %d" % [Net.ping_ms, _rollback_peak]
 	_update_countdown(delta)
 	_update_feed(delta)
 	_banner.visible = world.match_winner >= 0 and not world.frozen
@@ -156,18 +161,18 @@ func _process(delta: float) -> void:
 			var out: String = "  OUT" if p.eliminated else ("  (respawning)" if not p.alive else "")
 			_labels[i].text = "%s%s  LIVES %d%s" % [Palette.player_label(p.player_id), who, lives, out]
 			_labels[i].modulate.a = 0.4 if p.eliminated else 1.0
-		# Killer pop: the label punches up in size and flashes white.
+		# Killer pop: the name doubles in (pixel) size and flashes white, then settles.
 		_pop[i] = maxf(_pop[i] - delta, 0.0)
 		var k: float = _pop[i] / 0.5
-		_labels[i].scale = Vector2.ONE * (1.0 + 0.6 * k * k)
-		_labels[i].add_theme_color_override("font_color", p.color.lerp(Color.WHITE, k))
+		_labels[i].pixel = 2 if k > 0.4 else 1
+		_labels[i].color = p.color.lerp(Color.WHITE, k)
 		_weapon_labels[i].text = _weapons_text(p)
 		var ratio: float = clampf(float(p.health) / float(p.tuning.max_health), 0.0, 1.0)
 		_fills[i].size.x = roundf(_bar_x[i] * ratio)
 
 
-## Inventory line: "LASER 3/2  >G:FSF" (> = equipped; gun rounds/spare clips; G: = carried
-## grenades by initial, in throw order; ">FISTS" is shown only while fists are equipped).
+## Inventory line: "LASER 3/2  >FRAG 2 STICK 1" (> = equipped; gun rounds/spare clips;
+## grenades counted per type, next-to-throw type first; ">FISTS" only while fists are out).
 func _weapons_text(p: Player) -> String:
 	if not p.alive:
 		return ""
@@ -184,10 +189,11 @@ func _weapons_text(p: Player) -> String:
 			ammo = "EMPTY"
 		parts.append("%s%s %s" % [">" if current else "", def.display_name, ammo])
 	if not p.throwables.is_empty():
-		var initials: String = ""
-		for throwable_id: int in p.throwables:
-			initials += Throwables.name_of(throwable_id).left(1)
-		parts.append("%sG:%s" % [">" if p.equipped == Player.Equip.THROWABLE else "", initials])
+		# Per type: "FRAG 2 STICK 1" (the next-to-throw type first).
+		var groups: PackedStringArray = []
+		for entry: Vector2i in p.throwable_counts():
+			groups.append("%s %d" % [Throwables.name_of(entry.x), entry.y])
+		parts.append("%s%s" % [">" if p.equipped == Player.Equip.THROWABLE else "", " ".join(groups)])
 	return "  ".join(parts)
 
 
@@ -214,55 +220,28 @@ func _draw_offscreen_arrows() -> void:
 
 ## "3", "2", "1" during the start countdown, then "GO!" for a moment.
 func _update_countdown(delta: float) -> void:
+	if _countdown.camera == null and pixel_view != null:
+		_countdown.camera = pixel_view.camera
 	var counting: bool = world.countdown_left > 0
 	if counting:
 		var seconds_left: int = ceili(float(world.countdown_left) / float(maxi(world.countdown_ticks, 1)) * 3.0)
-		_countdown.text = str(clampi(seconds_left, 1, 3))
-		_countdown.visible = true
+		var text: String = str(clampi(seconds_left, 1, 3))
+		if text != _countdown_text:
+			_countdown_text = text
+			_countdown.slam(text, Color(1.0, 0.82, 0.3))  # each number slams in
 	elif _was_counting:
-		_go_time = 0.7
+		_go_time = 0.8
+		_countdown_text = "GO!"
+		_countdown.slam("GO!", Color(0.45, 1.0, 0.45))
 	_was_counting = counting
 	if not counting:
 		_go_time -= delta
-		_countdown.text = "GO!"
 		_countdown.visible = _go_time > 0.0
 
 
-## Kill moment, part 1 (on death, which comes first): remember where it happened.
-func _on_player_died_slash(_victim_id: int, pos: Vector2) -> void:
-	_slash_at = pos
-
-
-## Kill moment, part 2: a bright slash across the victim in the killer's color, and the
-## killer's HUD name pops. Real time (runs through the kill freeze).
-func _start_slash(killer_id: int) -> void:
-	var at: Vector2 = _slash_at
-	if pixel_view != null:
-		at = pixel_view.to_layout(pixel_view.viewport.get_canvas_transform() * at)
-	_slash_at = at
-	_slash_color = Palette.player_color(killer_id) if killer_id >= 0 else Color(1, 1, 1)
-	_slash_angle = deg_to_rad(randf_range(-35.0, -15.0))
-	_slash_time = SLASH_SECONDS
-	if killer_id >= 0 and killer_id < _pop.size():
-		_pop[killer_id] = 0.5
-
-
-func _draw_slash() -> void:
-	if _slash_time <= 0.0:
-		return
-	var t: float = 1.0 - _slash_time / SLASH_SECONDS  # 0 -> 1
-	var dir := Vector2.RIGHT.rotated(_slash_angle)
-	var reach: float = 420.0 * minf(t * 4.0, 1.0)  # shoots out fast, then fades
-	var fade: float = clampf(1.0 - (t - 0.25) / 0.75, 0.0, 1.0)
-	var width: float = lerpf(9.0, 1.0, t)
-	var a: Vector2 = _slash_at - dir * reach
-	var b: Vector2 = _slash_at + dir * reach
-	_slash.draw_line(a, b, Color(_slash_color, 0.8 * fade), width + 4.0)
-	_slash.draw_line(a, b, Color(1, 1, 1, fade), width)
-
-
 func _on_player_killed(victim_id: int, killer_id: int) -> void:
-	_start_slash(killer_id)
+	if killer_id >= 0 and killer_id < _pop.size():
+		_pop[killer_id] = 0.5  # the killer's name pops
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_END
 	row.add_theme_constant_override("separation", 4)

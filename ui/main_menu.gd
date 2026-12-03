@@ -9,16 +9,16 @@ const CONTROLS_TEXT: String = """Pick each player's input in MATCH SETUP.
 KEYBOARD + MOUSE
   Move: A / D   Jump: W / Space   Crouch / slide: S   Aim: mouse
   Shoot / punch / throw grenade: left click   Roll: right click   Grab: E   Throw gun: F
-  Equip fists: 1   Equip gun: 2   Equip grenades: 3
+  Equip fists: 1   Equip gun: 2   Equip / switch grenades: 3   Interact / swap gun: E
 
 KEYBOARD (ARROWS)
   Move / aim: arrow keys   Jump: .   Shoot: /   Roll: ,   Grab: M   Throw gun: B
-  Equip fists: 8   Equip gun: 9   Equip grenades: 0
+  Equip fists: 8   Equip gun: 9   Equip / switch grenades: 0   Interact / swap gun: N
 
 GAMEPAD
   Move: left stick   Aim: right stick   Jump: A   Crouch / slide: stick down
   Shoot / punch / throw grenade: R1   Roll: L1   Grab: L2   Throw gun: R2
-  Equip fists: X   Equip gun: Y   Equip grenades: B
+  Equip fists: X   Equip gun: Y   Equip / switch grenades: B   Interact / swap gun: d-pad up/down
 
 IN A MATCH
   Pause: Esc or Start   Toggle AI on P2: F1   Fullscreen: F11 / Alt+Enter
@@ -59,15 +59,26 @@ var _first_level_button: Button
 var _controls_back: Button
 var _level_buttons: Array[Button] = []
 
+## Hub mode: this menu is an overlay in the hub level. There's no title page: a door opens
+## one page (open()), and going "back to the main page" closes the overlay instead.
+var hub_mode: bool = false
+signal closed
+
 
 func _ready() -> void:
 	size = VIEW
+	if hub_mode:
+		var dim := ColorRect.new()
+		dim.color = Color(0.03, 0.02, 0.05, 0.82)
+		dim.size = VIEW
+		add_child(dim)
 	_backdrop = LevelPreview.new()
 	_backdrop.size = VIEW
 	_backdrop.show_markers = false
 	_backdrop.solid_color = Color(0.2, 0.18, 0.27)
 	_backdrop.back_color = Color(0.06, 0.05, 0.09)
 	_backdrop.set_level(GameSession.current_level())
+	_backdrop.visible = not hub_mode
 	add_child(_backdrop)
 
 	_page_main = _build_main_page()
@@ -78,6 +89,10 @@ func _ready() -> void:
 	_page_online = OnlinePage.new()
 	_page_online.back_requested.connect(func() -> void: _show_page(_page_main))
 	add_child(_page_online)
+	if hub_mode:
+		_hide_all()
+		visible = false
+		return
 	if GameSession.menu_start_page == "levels":
 		_show_page(_page_levels)
 	elif GameSession.menu_start_page == "online":
@@ -242,6 +257,9 @@ func _build_setup_page() -> Control:
 	_setup_continue = MenuStyle.button("CHOOSE LEVEL", 150.0)
 	_setup_continue.pressed.connect(func() -> void: _show_page(_page_levels))
 	nav.add_child(_setup_continue)
+	var join_online := MenuStyle.button("JOIN ONLINE BY ID", 150.0)
+	join_online.pressed.connect(func() -> void: _show_page(_page_online))
+	nav.add_child(join_online)
 	var back := MenuStyle.button("BACK", 150.0)
 	back.pressed.connect(func() -> void: _show_page(_page_main))
 	nav.add_child(back)
@@ -334,7 +352,26 @@ func _build_controls_page() -> Control:
 
 # ------------------------------------------------------------------ behaviour
 
+## Hub mode: show one page ("setup", "levels", "online", "controls", "items").
+func open(page_name: String) -> void:
+	var pages: Dictionary = {"setup": _page_setup, "levels": _page_levels, "online": _page_online,
+		"controls": _page_controls, "items": _page_items}
+	visible = true
+	_show_page(pages.get(page_name, _page_setup))
+
+
+func _hide_all() -> void:
+	for page: Control in [_page_main, _page_setup, _page_levels, _page_controls, _page_items, _page_online]:
+		page.visible = false
+
+
 func _show_page(page: Control) -> void:
+	if hub_mode and page == _page_main:
+		# No title page in the hub: "back to main" = close the overlay, back to running around.
+		_hide_all()
+		visible = false
+		closed.emit()
+		return
 	_page_main.visible = page == _page_main
 	_page_setup.visible = page == _page_setup
 	_page_levels.visible = page == _page_levels
@@ -359,11 +396,14 @@ func _show_page(page: Control) -> void:
 
 ## Esc / B goes back one page.
 func _unhandled_input(event: InputEvent) -> void:
+	if not visible:
+		return
 	if event.is_action_pressed("ui_cancel") and _page_online.visible:
-		if Net.state == Net.State.OFFLINE:
+		if Net.state == Net.State.OFFLINE or hub_mode:
+			# (In the hub, backing out keeps you in the lobby: you just return to the hall.)
 			_show_page(_page_main)
 			get_viewport().set_input_as_handled()
-		return  # in a lobby: use LEAVE LOBBY (B shouldn't drop you out by accident)
+		return  # standalone menu in a lobby: use LEAVE LOBBY (B shouldn't drop you out)
 	if event.is_action_pressed("ui_cancel") and not _page_main.visible:
 		_show_page(_page_setup if (_page_levels.visible or _page_items.visible) else _page_main)
 		get_viewport().set_input_as_handled()

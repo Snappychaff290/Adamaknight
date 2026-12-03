@@ -60,6 +60,32 @@ var slowmo_factor: float = 1.0
 ## Glowing shots carry a light + halo; non-glowing ones (pellets) are plain.
 var glow: bool = true
 
+## Every simulation field, for rollback snapshots.
+const SAVED_FIELDS: Array[StringName] = [
+	&"id", &"owner_id", &"original_owner_id", &"kind", &"weapon_id", &"shot_class", &"base_speed",
+	&"velocity", &"damage", &"radius", &"gravity", &"catchable", &"piercing", &"knockback_mult",
+	&"lifetime_ticks", &"hit_ids", &"state", &"holder_id", &"caught_speed", &"age_ticks",
+	&"bounces", &"fuse_left", &"resting", &"source_pos", &"bump_cooldown", &"deflect_count",
+	&"chain_hot", &"alive", &"slowmo_factor", &"glow", &"beam_length", &"position",
+]
+
+
+func save_state() -> Array:
+	var out: Array = []
+	for field: StringName in SAVED_FIELDS:
+		var value: Variant = get(field)
+		out.append(value.duplicate() if value is Array else value)
+	return out
+
+
+func load_state(data: Array) -> void:
+	for i: int in SAVED_FIELDS.size():
+		var value: Variant = data[i]
+		set(SAVED_FIELDS[i], value.duplicate() if value is Array else value)
+	if _visual != null:
+		refresh_visual()
+
+
 # --- Visual only ---
 ## If > 0 the shot is drawn as a beam this long.
 var beam_length: float = 0.0

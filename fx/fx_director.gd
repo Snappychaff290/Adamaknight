@@ -41,12 +41,22 @@ var body_parts: BodyParts
 ## Last hit direction per player (the death pop-apart flies that way).
 var _last_hit_dir: Dictionary = {}
 ## Comic impact words.
-const WORDS_PUNCH := ["BONK!", "POW!", "WHAM!", "THWACK!"]
+## Hit words by damage tier (light < medium_hit_damage <= medium < big_hit_damage <= big).
+const WORDS_LIGHT := ["BONK!", "TAP!", "PLINK!", "BIP!", "PING!"]
+const WORDS_MEDIUM := ["POW!", "WHAM!", "SMACK!", "THWACK!"]
+const WORDS_BIG := ["KAPOW!", "WALLOP!", "KER-SMASH!", "OOF!", "WHAMMO!"]
 const WORDS_REFLECT := ["CLANG!", "TING!", "DENIED!"]
-const WORDS_BOOM := ["KABOOM!", "BOOM!", "KA-BLAM!"]
-const WORDS_BIG_HIT := ["WHACK!", "SMACK!", "OOF!"]
-const WORD_GOLD := Color(1.0, 0.88, 0.3)
-## Damage at or above this gets an impact word and dizzy stars.
+const WORDS_BOOM := ["KABOOM!", "KA-BLAM!", "BOOM!", "KRAKOOM!", "BADOOM!"]
+const WORD_COLORS := [Color(1.0, 0.95, 0.75), Color(1.0, 0.88, 0.3), Color(1.0, 0.55, 0.3)]
+## Comic hit words only show up sometimes: chance = word_base_chance +
+## word_chance_per_damage x damage, capped at word_max_chance. Bigger hits also get
+## bigger words. Explosions use explosion_word_chance.
+@export var word_base_chance: float = 0.12
+@export var word_chance_per_damage: float = 0.01
+@export var word_max_chance: float = 0.7
+@export var explosion_word_chance: float = 0.75
+@export var medium_hit_damage: int = 15
+## Damage at or above this is a big hit: biggest words, and dizzy stars.
 @export var big_hit_damage: int = 25
 var sfx: Sfx
 var _flash_tweens: Dictionary = {}
@@ -118,6 +128,9 @@ func _ready() -> void:
 	body_parts = BodyParts.new()
 	body_parts.world = world
 	add_child(body_parts)
+	var slide_sparks := SlideSparks.new()
+	slide_sparks.world = world
+	add_child(slide_sparks)
 	sfx = Sfx.new()
 	sfx.world = world
 	add_child(sfx)
@@ -190,8 +203,6 @@ func _on_player_punched(player_id: int, pos: Vector2, dir: Vector2, hit_surface:
 		_kick(dir, 2.5)
 	elif not hit_player:
 		Sparks.burst(self, pos, dir, Color(1, 1, 1, 0.8), 3, 20.0, 90.0, 0.12)  # whiff swoosh
-	if hit_player:
-		ComicText.spawn(self, pos, _pick(WORDS_PUNCH), WORD_GOLD, 12)
 	sfx.play("punch", 1.0 if (hit_surface or hit_player) else 1.4)
 
 
@@ -209,7 +220,8 @@ func _on_weapon_exploded(pos: Vector2, owner_id: int) -> void:
 	_light_flash(pos, Color(1.0, 0.75, 0.45), 3.5, 1.6, 0.25)
 	debris.add_blast_mark(pos, 14.0)
 	debris.add_chunks(pos, Vector2.UP, 14, 260.0, 80.0)
-	ComicText.spawn(self, pos + Vector2(0, -6), _pick(WORDS_BOOM), Color(1.0, 0.55, 0.2), 16, 0.9)
+	if _rng.randf() < explosion_word_chance:
+		ComicText.spawn(self, pos + Vector2(0, -6), _pick(WORDS_BOOM), Color(1.0, 0.55, 0.2), 16, 0.9)
 	_kick(Vector2.UP, 5.0)
 	if camera != null:
 		camera.add_trauma(0.3)
@@ -333,7 +345,7 @@ func _on_player_hit(player_id: int, pos: Vector2, dir: Vector2, damage: int) -> 
 		p.visual_squash(squash_hit)
 		if damage >= big_hit_damage:
 			p.visual_dizzy(0.9)  # seeing stars
-			ComicText.spawn(self, pos + Vector2(0, -10), _pick(WORDS_BIG_HIT), Color(1.0, 0.6, 0.35), 12)
+	_hit_word(pos, damage)
 	_kick(dir, kick_hit)
 	sfx.play("hit")
 
@@ -352,6 +364,21 @@ func _on_player_died(player_id: int, pos: Vector2) -> void:
 	if camera != null:
 		camera.add_trauma(shake_death)
 	sfx.play("death")
+
+
+## Maybe a comic word for a hit: the more damage, the likelier, bigger and louder.
+func _hit_word(pos: Vector2, damage: int) -> void:
+	var chance: float = minf(word_base_chance + word_chance_per_damage * damage, word_max_chance)
+	if _rng.randf() >= chance:
+		return
+	var tier: int = 0
+	if damage >= big_hit_damage:
+		tier = 2
+	elif damage >= medium_hit_damage:
+		tier = 1
+	var words: Array = [WORDS_LIGHT, WORDS_MEDIUM, WORDS_BIG][tier]
+	var size: int = [10, 12, 15][tier]
+	ComicText.spawn(self, pos + Vector2(0, -10), _pick(words), WORD_COLORS[tier], size, 0.6 + 0.15 * tier)
 
 
 func _pick(words: Array) -> String:

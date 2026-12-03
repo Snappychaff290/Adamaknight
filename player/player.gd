@@ -43,18 +43,45 @@ const HELMET_MAX_TILT_DEGREES: float = 30.0
 const ARM_FIST_ROWS: int = 5
 ## Animations the player uses (a sub-folder each) and their playback speed (frames/s).
 ## run speeds up / slows down with running speed; dive and roll are driven by the roll.
-const ANIM_FPS := {"idle": 6.0, "run": 12.0, "dive": 0.0, "roll": 0.0, "air": 8.0}
+const ANIM_FPS := {"idle": 6.0, "run": 12.0, "dive": 0.0, "roll": 0.0, "air": 8.0, "short": 6.0}
 const COLLISION_SIZE: Vector2 = Vector2(14, 32)
 const SHIELD_SIZE: Vector2 = Vector2(5, 26)
 ## Distance from the player center to the shield center (on the back side).
 const SHIELD_OFFSET: float = 12.0
 ## Ground speed above which reversing direction counts as a skid turn.
 const TURN_SKID_SPEED: float = 70.0
+## Hand-drawn shield art: inside / outside views (one PNG each, armor colors apply).
+const SHIELD_DIR: String = "res://assets/sprites/player/shield"
+## Inside view: how far toward the back it sits (px from the body center) and up/down.
+const SHIELD_BACK_OFFSET: Vector2 = Vector2(2, 1)
+## Outside view during a roll: how far toward the back it's drawn (the blocking box itself
+## stays at SHIELD_OFFSET) and its horizontal squish (seen edge-on-ish over the back).
+const SHIELD_FRONT_OFFSET: float = 9.0
+const SHIELD_FRONT_SQUISH: float = 0.6
+## Both views are stretched vertically by this much (taller shield).
+const SHIELD_STRETCH: float = 1.3
+## Crouching uses the "short" animation (torso leaning over). Sliding (crouched and moving
+## at least this fast) also sits the knight IN the shield: the shield's outside face is
+## drawn flat under them, in front of the legs, like a sled. Visual only.
+const SLIDE_POSE_SPEED: float = 40.0
+## Sled shield: center in the body sprite's local space (x toward the back, y below the
+## hips), and its scale
+## before it's turned flat (x = thickness, y = length along the floor).
+const SLIDE_SHIELD_POS: Vector2 = Vector2(1, 10)
+const SLIDE_SHIELD_SCALE: Vector2 = Vector2(0.5, 1.6)
+## Animations whose art doesn't fill the 20x32 frame: how far the feet are ABOVE the frame
+## bottom (the sprite is shifted down by this so the feet touch the floor) and how much
+## lower the top of the body is (the helmet moves down by feet lift + this).
+const ANIM_FEET_LIFT := {"short": 3}
+const ANIM_HEAD_DROP := {"short": 1}
 ## Inventory slots: one gun at a time. Throw it to be able to pick up another.
 const MAX_WEAPONS: int = 1
 ## Grenades carried at once (any mix of types), next to the one gun.
 const MAX_THROWABLES: int = 3
-## Squash pose held while sliding (visual only).
+## Crouched still (slower than SLIDE_POSE_SPEED): the "short" frame is compressed a little
+## more, matching the smaller crouch_still_hurtbox_size (visual only).
+const CROUCH_STILL_SQUASH: Vector2 = Vector2(1.05, 0.88)
+## Squash pose held while crouching/sliding when there's no "short" animation (visual only).
 const SLIDE_POSE: Vector2 = Vector2(1.25, 0.65)
 ## Slight vertical stretch on the first DIVE_STRETCH_FRAMES frames of a dive (visual only).
 const DIVE_STRETCH: Vector2 = Vector2(0.94, 1.12)
@@ -120,6 +147,8 @@ var weapon_ids: Array[int] = []
 ## Carried grenades (Throwables ids), thrown first to last. At most MAX_THROWABLES.
 var throwables: Array[int] = []
 var equipped: Equip = Equip.FISTS
+## INTERACT was pressed this tick (set in simulate, used by PickupManager the same tick).
+var interact_pressed: bool = false
 ## Rounds left in each weapon's current clip.
 var weapon_ammo: Array[int] = []
 ## Spare clips left for each weapon.
@@ -147,6 +176,10 @@ var wall_impact_speed: float = 0.0
 var wall_bounce_left: int = 0
 ## True while braking against ground motion (so the turn event fires once per turn).
 var skidding: bool = false
+## Contacts from the last move_and_slide (cached for rollback; see simulate()).
+var _floor: bool = false
+var _wall: bool = false
+var _wall_normal: Vector2 = Vector2.ZERO
 
 # --- Visual only ---
 var sprite: Sprite2D
@@ -164,6 +197,11 @@ var _gun_kick: float = 0.0
 var _dizzy_left: float = 0.0
 ## Visual only: the gun wobbles after a pickup (0..1, decays).
 var _gun_wobble: float = 0.0
+## Visual only: inventory popup above the head after swapping items (seconds left) and
+## what was equipped last frame (to notice swaps).
+var _inv_show: float = 0.0
+var _inv_last: Vector2i = Vector2i(-1, -1)
+const INVENTORY_SHOW_SECONDS: float = 1.4
 var _wobble_time: float = 0.0
 ## Visual only: helmet follow-through (a damped spring that lags behind the body).
 var _helmet_lag: Vector2 = Vector2.ZERO
@@ -193,6 +231,14 @@ var _anim_time: float = 0.0
 ## Game speed seen at the last tick (animations follow slow motion).
 var _anim_speed: float = 1.0
 var _shield_visual: Node2D
+## Hand-drawn shield (assets/sprites/player/shield/inside + outside), if present:
+## the inside strapped on the back (behind the body) normally, the outside face over the
+## back (squished) during a roll.
+var _shield_back: Sprite2D
+var _shield_front: Sprite2D
+## Visual only: 0..1 blend into the sled pose, and the slide direction it uses.
+var _slide_blend: float = 0.0
+var _slide_dir: float = 1.0
 var _light: PointLight2D
 
 
@@ -215,6 +261,11 @@ func _ready() -> void:
 		health = tuning.max_health
 	collision_layer = Layers.PLAYERS
 	collision_mask = Layers.WORLD
+	# No floor snapping / slope stopping: move_and_slide then doesn't depend on hidden
+	# state from the previous call, so restoring a snapshot (rollback) is exact. Levels
+	# are flat rectangles, so this changes nothing in play.
+	floor_snap_length = 0.0
+	floor_stop_on_slope = false
 	var shape := RectangleShape2D.new()
 	shape.size = COLLISION_SIZE
 	var col := CollisionShape2D.new()
@@ -226,6 +277,38 @@ func _ready() -> void:
 # ---------------------------------------------------------------- simulation
 
 ## Called by GameWorld at the start of every step (including hitstop ticks).
+## Every simulation field, for rollback snapshots (save_state / load_state). Keep this
+## in sync with the "Simulation state" block above.
+const SAVED_FIELDS: Array[StringName] = [
+	&"position", &"velocity", &"health", &"alive", &"eliminated", &"facing", &"aim", &"action",
+	&"roll_phase", &"action_ticks", &"roll_dir", &"roll_started_grounded", &"roll_progress",
+	&"roll_progress_prev", &"roll_recovery_left", &"roll_cooldown_left", &"air_rolls_left",
+	&"held_projectile_id", &"coyote_left", &"jump_buffer_left", &"jump_cut_armed",
+	&"jump_hold_left", &"stick_aim_left", &"shoot_cooldown_left", &"hitstun_left",
+	&"invuln_left", &"respawn_left", &"last_attacker_id", &"staggered", &"roll_buffer_left",
+	&"grab_buffer_left", &"shoot_buffer_left", &"run_build", &"run_dir", &"air_kicks_left",
+	&"kick_active_left", &"kick_hit_ids", &"weapon_ids", &"throwables", &"equipped",
+	&"weapon_ammo", &"weapon_clips", &"weapon_index", &"reload_left", &"charge",
+	&"was_on_floor", &"sliding", &"wall_dir", &"on_wall_air", &"wall_coyote_left",
+	&"wall_jump_lock_left", &"wall_sliding", &"wall_impact_speed", &"wall_bounce_left",
+	&"skidding", &"_floor", &"_wall", &"_wall_normal", &"interact_pressed",
+]
+
+
+func save_state() -> Array:
+	var out: Array = []
+	for field: StringName in SAVED_FIELDS:
+		var value: Variant = get(field)
+		out.append(value.duplicate() if value is Array else value)
+	return out
+
+
+func load_state(data: Array) -> void:
+	for i: int in SAVED_FIELDS.size():
+		var value: Variant = data[i]
+		set(SAVED_FIELDS[i], value.duplicate() if value is Array else value)
+
+
 func begin_tick() -> void:
 	render_prev = global_position
 	roll_progress_prev = roll_progress
@@ -251,6 +334,8 @@ func simulate(input: PlayerInput, world: GameWorld) -> void:
 	if absf(aim.x) > 0.01:
 		facing = 1 if aim.x > 0.0 else -1
 	var can_control: bool = hitstun_left == 0
+	# Read by PickupManager this tick (gun swaps); consumed by a swap.
+	interact_pressed = can_control and input.interact_pressed
 	_update_movement(input, can_control, world)
 	_update_action(input, world, can_control)
 	_corner_correct()
@@ -258,13 +343,28 @@ func simulate(input: PlayerInput, world: GameWorld) -> void:
 	var fall_speed: float = velocity.y
 	var pre_move_velocity: Vector2 = velocity
 	move_and_slide()
+	# Cache the contacts: the rest of the sim reads these (not _floor), so a rollback
+	# restore brings them back exactly.
+	_floor = is_on_floor()
+	_wall = is_on_wall()
+	_wall_normal = get_wall_normal() if _wall else Vector2.ZERO
 	_ledge_forgive(input)
 	_update_wall_contact(pre_move_velocity)
 	_update_kick(world)
-	var on_floor_now: bool = is_on_floor()
+	var on_floor_now: bool = _floor
 	if on_floor_now and not was_on_floor:
 		world.player_landed.emit(player_id, feet_position(), fall_speed)
 	was_on_floor = on_floor_now
+
+
+## Visual: in the sled pose (fast slide lying on the shield) right now?
+func is_sledding() -> bool:
+	return alive and was_on_floor and _slide_blend > 0.5 and roll_phase != RollPhase.ROLLING
+
+
+## Visual: direction of the current / last slide (+1 right, -1 left).
+func slide_direction() -> float:
+	return _slide_dir
 
 
 func feet_position() -> Vector2:
@@ -274,11 +374,11 @@ func feet_position() -> Vector2:
 ## Remember wall contact in the air (for wall slide and wall-jump coyote time).
 func _update_wall_contact(pre_move_velocity: Vector2) -> void:
 	var was_on_wall: bool = on_wall_air
-	on_wall_air = is_on_wall() and not is_on_floor()
+	on_wall_air = _wall and not _floor
 	if wall_bounce_left > 0:
 		wall_bounce_left -= 1
 	if on_wall_air:
-		var nx: float = get_wall_normal().x
+		var nx: float = _wall_normal.x
 		if absf(nx) > 0.5:
 			wall_dir = -1 if nx > 0.0 else 1
 			wall_coyote_left = tuning.wall_coyote_ticks
@@ -288,7 +388,7 @@ func _update_wall_contact(pre_move_velocity: Vector2) -> void:
 				wall_bounce_left = tuning.wall_bounce_window_ticks
 	elif wall_coyote_left > 0:
 		wall_coyote_left -= 1
-	if is_on_floor():
+	if _floor:
 		wall_coyote_left = 0
 
 
@@ -324,6 +424,8 @@ func _update_kick(world: GameWorld) -> void:
 		if center.clamp(box.position, box.end).distance_to(center) > tuning.air_kick_radius:
 			continue
 		kick_hit_ids.append(other.player_id)
+		# Landing a kick on someone refunds it: you can kick again (chain kicks in the air).
+		air_kicks_left = maxi(air_kicks_left, tuning.air_kicks)
 		var dir: Vector2 = (other.global_position - global_position).normalized()
 		if dir.length_squared() < 0.0001:
 			dir = Vector2(facing, 0)
@@ -378,11 +480,11 @@ func _step_up() -> void:
 ## Ledge forgiveness: falling just short of a ledge while pushing toward it lifts the
 ## player onto it.
 func _ledge_forgive(input: PlayerInput) -> void:
-	if tuning.ledge_forgiveness_px <= 0 or is_on_floor() or not is_on_wall():
+	if tuning.ledge_forgiveness_px <= 0 or _floor or not _wall:
 		return
 	if velocity.y < -60.0 or hitstun_left > 0:
 		return
-	var dir: float = -signf(get_wall_normal().x)
+	var dir: float = -signf(_wall_normal.x)
 	if is_zero_approx(dir) or absf(input.move.x) < 0.3 or signf(input.move.x) != dir:
 		return
 	var forward := Vector2(dir * 2.0, 0)
@@ -436,7 +538,7 @@ func _tick_timers() -> void:
 
 
 func _update_movement(input: PlayerInput, can_control: bool, world: GameWorld) -> void:
-	var on_floor: bool = is_on_floor()
+	var on_floor: bool = _floor
 	if on_floor:
 		coyote_left = tuning.coyote_ticks
 		air_rolls_left = tuning.air_rolls
@@ -617,7 +719,7 @@ func _update_action(input: PlayerInput, world: GameWorld, can_control: bool) -> 
 			roll_progress_prev = roll_progress
 			roll_progress += _roll_rate(world)
 			if roll_progress >= tuning.roll_ticks:
-				if tuning.roll_hold_chain and input.roll_held and not is_on_floor():
+				if tuning.roll_hold_chain and input.roll_held and not _floor:
 					# Holding roll in mid-air: keep flipping into another loop.
 					roll_progress -= tuning.roll_ticks
 					roll_progress_prev -= tuning.roll_ticks
@@ -698,6 +800,22 @@ func throwable_in_hand() -> int:
 	return throwables[0] if equipped == Equip.THROWABLE and not throwables.is_empty() else -1
 
 
+## Carried grenades grouped by type: [Vector2i(type, count)], the type thrown next first,
+## then the others in carry order.
+func throwable_counts() -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	for t: int in throwables:
+		var found: bool = false
+		for i: int in out.size():
+			if out[i].x == t:
+				out[i].y += 1
+				found = true
+				break
+		if not found:
+			out.append(Vector2i(t, 1))
+	return out
+
+
 ## Adds a grenade. Returns false when already carrying MAX_THROWABLES.
 func give_throwable(throwable_id: int) -> bool:
 	if not Throwables.valid(throwable_id) or throwables.size() >= MAX_THROWABLES:
@@ -709,12 +827,34 @@ func give_throwable(throwable_id: int) -> bool:
 ## Equips what a button asked for (ignored if there's nothing of that kind to equip).
 func _equip(what: Equip) -> void:
 	if what == equipped:
+		if what == Equip.THROWABLE:
+			_cycle_throwable()  # pressing it again switches grenade type
 		return
 	if (what == Equip.GUN and weapon_ids.is_empty()) or (what == Equip.THROWABLE and throwables.is_empty()):
 		return
 	equipped = what
 	charge = 0
 	shoot_buffer_left = 0
+
+
+## A gun was just put in hand (picked up / swapped): hold it.
+func equip_gun_now() -> void:
+	if not weapon_ids.is_empty():
+		equipped = Equip.GUN
+		charge = 0
+
+
+## Brings the next DIFFERENT grenade type to the front (the one thrown next), keeping the
+## rest in order: [FRAG, FRAG, STICK] -> [STICK, FRAG, FRAG] -> [FRAG, FRAG, STICK].
+func _cycle_throwable() -> void:
+	if throwables.size() < 2:
+		return
+	var current: int = throwables[0]
+	for i: int in throwables.size():
+		throwables.push_back(throwables.pop_front())
+		if throwables[0] != current:
+			charge = 0
+			return
 
 
 ## Falls back when the equipped thing is gone: no gun -> fists; out of grenades -> the
@@ -890,7 +1030,7 @@ func _buffer(pressed: bool, left: int) -> int:
 
 
 func _can_roll() -> bool:
-	return roll_cooldown_left == 0 and (is_on_floor() or coyote_left > 0 or air_rolls_left > 0)
+	return roll_cooldown_left == 0 and (_floor or coyote_left > 0 or air_rolls_left > 0)
 
 
 func _start_roll(input: PlayerInput, world: GameWorld) -> void:
@@ -900,7 +1040,7 @@ func _start_roll(input: PlayerInput, world: GameWorld) -> void:
 		roll_dir = 1 if input.move.x > 0.0 else -1
 	else:
 		roll_dir = facing
-	var grounded: bool = is_on_floor() or coyote_left > 0
+	var grounded: bool = _floor or coyote_left > 0
 	roll_started_grounded = grounded
 	if grounded:
 		if signf(velocity.x) == roll_dir:
@@ -1045,6 +1185,8 @@ func hand_position() -> Vector2:
 ## crouching/sliding.
 func hurtbox() -> Rect2:
 	var size: Vector2 = tuning.crouch_hurtbox_size if sliding else tuning.hurtbox_size
+	if sliding and absf(velocity.x) < SLIDE_POSE_SPEED:
+		size = tuning.crouch_still_hurtbox_size  # crouched still: smallest target
 	if sliding:
 		return Rect2(feet_position() - Vector2(size.x * 0.5, size.y), size)
 	return Rect2(global_position - size * 0.5, size)
@@ -1166,6 +1308,21 @@ func _build_visuals() -> void:
 	_shield_visual.material = FxResources.unshaded_material()
 	_shield_visual.draw.connect(_draw_shield)
 	sprite.add_child(_shield_visual)
+	if not _anims.is_empty():
+		var inside: Array[Texture2D] = load_frames(SHIELD_DIR.path_join("inside"))
+		var outside: Array[Texture2D] = load_frames(SHIELD_DIR.path_join("outside"))
+		if not inside.is_empty():
+			_shield_back = Sprite2D.new()
+			_shield_back.texture = tinted(inside[0], color)
+			_shield_back.show_behind_parent = true  # strapped on the back: behind the body
+			_shield_back.use_parent_material = true
+			sprite.add_child(_shield_back)
+		if not outside.is_empty():
+			_shield_front = Sprite2D.new()
+			_shield_front.texture = tinted(outside[0], color)
+			_shield_front.use_parent_material = true
+			_shield_front.visible = false
+			sprite.add_child(_shield_front)
 
 	var helmet: Texture2D = helmet_texture(Palette.player_helmet(player_id)) if not _anims.is_empty() else null
 	if helmet != null:
@@ -1230,6 +1387,11 @@ func _update_animation(delta: float) -> void:
 		elif _anims.has("roll"):
 			anim = "roll"
 			frame = int(roll_progress) % _frame_count("roll")
+	elif alive and was_on_floor and sliding and _anims.has("short"):
+		# Crouching / sliding: torso leans over (shorter frame; see ANIM_FEET_LIFT).
+		anim = "short"
+		_anim_time += dt * float(ANIM_FPS["short"])
+		frame = int(_anim_time) % _frame_count("short")
 	elif alive and not was_on_floor and _anims.has("air"):
 		anim = "air"
 		_anim_time += dt * float(ANIM_FPS["air"])
@@ -1274,6 +1436,7 @@ func _update_helmet() -> void:
 	_helmet.flip_h = sprite.flip_h
 	var helmet_size: Vector2 = _helmet.texture.get_size()
 	var at: Vector2 = helmet_position(sprite.texture.get_size(), helmet_size, sprite.flip_h)
+	at.y += float(ANIM_HEAD_DROP.get(_anim_name, 0))  # shorter frames: the head sits lower
 	# Pivot at the neck: bottom center of the helmet art (inside the 1 px padding).
 	var neck := Vector2(helmet_size.x * 0.5, helmet_size.y - 1.0)
 	_helmet.offset = -neck
@@ -1408,10 +1571,31 @@ func _process(delta: float) -> void:
 	if sprite == null:
 		return
 	var settle: float = 1.0 - exp(-16.0 * delta)
-	_squash = _squash.lerp(SLIDE_POSE if sliding and alive else Vector2.ONE, settle)
+	# Fast slide = sitting in the shield (sled). Crouch / slide use the "short" frames; the
+	# old squash pose is only a fallback when there are none.
+	var sledding: bool = alive and sliding and roll_phase != RollPhase.ROLLING \
+		and absf(velocity.x) >= SLIDE_POSE_SPEED
+	if sledding:
+		_slide_dir = signf(velocity.x)
+	_slide_blend = 1.0 if sledding else 0.0
+	var crouch_squash: bool = alive and sliding and not _anims.has("short")
+	var still_crouch: bool = alive and sliding and not sledding and _anims.has("short")
+	var pose_target: Vector2 = Vector2.ONE
+	if crouch_squash:
+		pose_target = SLIDE_POSE
+	elif still_crouch:
+		pose_target = CROUCH_STILL_SQUASH  # hunkered down: a smaller target
+	_squash = _squash.lerp(pose_target, settle)
 	_gun_kick = lerpf(_gun_kick, 0.0, settle)
 	_punch_anim = maxf(_punch_anim - delta * 7.0, 0.0)
 	_dizzy_left = maxf(_dizzy_left - delta, 0.0)
+	# Inventory popup: show it whenever the equipped slot or grenade type changes.
+	var now_equipped := Vector2i(equipped, throwables[0] if not throwables.is_empty() else -1)
+	if now_equipped != _inv_last:
+		if _inv_last.x >= 0 and alive:
+			_inv_show = INVENTORY_SHOW_SECONDS
+		_inv_last = now_equipped
+	_inv_show = maxf(_inv_show - delta, 0.0)
 	_gun_wobble = maxf(_gun_wobble - delta * 2.2, 0.0)
 	_wobble_time += delta
 	_update_helmet_lag(delta)
@@ -1423,7 +1607,8 @@ func _process(delta: float) -> void:
 		pose *= DIVE_STRETCH  # spring up into the dive
 	sprite.scale = pose
 	# Keep the feet planted while squashed/stretched.
-	sprite.position = Vector2(0, (1.0 - pose.y) * BODY_SIZE.y * 0.5 + roll_drop() - BODY_SIZE.y * 0.5)
+	sprite.position = Vector2(0, (1.0 - pose.y) * BODY_SIZE.y * 0.5 + roll_drop() - BODY_SIZE.y * 0.5
+		+ float(ANIM_FEET_LIFT.get(_anim_name, 0)))  # frames drawn shorter: feet on the floor
 	# Squashed a little vertically while rolling (after the dive's stretch frames).
 	var squash_target: float = 0.0
 	if alive and roll_phase == RollPhase.ROLLING and not (_anim_name == "dive" and _anim_frame < DIVE_STRETCH_FRAMES):
@@ -1450,6 +1635,7 @@ func _process(delta: float) -> void:
 	_overlay.visible = alive
 	_shield_visual.position = Vector2(-facing * SHIELD_OFFSET, 0)
 	_shield_visual.queue_redraw()
+	_update_shield_sprites()
 	_light.visible = alive
 	# Charge cue: the player's light swells with the charge.
 	var charge_def: WeaponDef = current_weapon()
@@ -1461,6 +1647,8 @@ func _process(delta: float) -> void:
 
 
 func _draw_overlay() -> void:
+	if _inv_show > 0.0 and alive:
+		_draw_inventory()
 	# Player marker above the head: a small triangle + "P1".."P4" in the player's color.
 	var marker := Vector2(0, -BODY_SIZE.y * 0.5 - 5.0)
 	_overlay.draw_colored_polygon(PackedVector2Array([marker + Vector2(0, 2), marker + Vector2(-2, -1), marker + Vector2(2, -1)]), color)
@@ -1519,8 +1707,81 @@ func _draw_overlay() -> void:
 			_overlay.draw_arc(aim * tuning.grab_offset, tuning.grab_radius, 0.0, TAU, 20, Color(1, 0.25, 0.2, 0.4), 1.0)
 
 
+## Inventory popup above the head (after a swap), small and faded: melee up-left (fists for
+## now), the gun in the middle, grenades up-right (next one + how many). The equipped slot
+## is brighter, with a little bracket under it. Fades out at the end.
+func _draw_inventory() -> void:
+	var fade: float = clampf(_inv_show / 0.35, 0.0, 1.0)
+	var base := Vector2(0, -BODY_SIZE.y * 0.5 - 18.0)
+	var slots: Array[Vector2] = [base + Vector2(-17, -3), base, base + Vector2(17, -3)]
+	var selected: int = [Equip.FISTS, Equip.GUN, Equip.THROWABLE].find(equipped)
+	for i: int in 3:
+		var at: Vector2 = slots[i].round()
+		var on: bool = i == selected
+		var a: float = fade * (0.9 if on else 0.35)
+		match i:
+			0:  # melee: a fist
+				_overlay.draw_rect(Rect2(at - Vector2(3, 3), Vector2(6, 6)), Color(0.08, 0.06, 0.1, a))
+				_overlay.draw_rect(Rect2(at - Vector2(2, 2), Vector2(4, 4)), Color(color.lerp(Color.WHITE, 0.4), a))
+				_overlay.draw_rect(Rect2(at + Vector2(-2, -2), Vector2(4, 1)), Color(1, 1, 1, a * 0.7))
+			1:  # gun
+				if weapon_ids.is_empty():
+					_overlay.draw_rect(Rect2(at - Vector2(3, 0), Vector2(6, 1)), Color(1, 1, 1, a))  # empty slot
+				else:
+					var gun: int = weapon_ids[weapon_index]
+					var length: float = Weapons.visual_length(gun) * 0.75
+					Weapons.draw_gun(_overlay, gun, at + Vector2(-length * 0.5, 3), Vector2.RIGHT, a, Vector2(0.75, 0.75))
+			2:  # grenades
+				if throwables.is_empty():
+					_overlay.draw_rect(Rect2(at - Vector2(3, 0), Vector2(6, 1)), Color(1, 1, 1, a))
+				else:
+					# One icon + count per grenade TYPE, the next-to-throw type first (and
+					# brightest), the others to its right, fainter.
+					var x: float = 0.0
+					for entry: Vector2i in throwable_counts():
+						var ta: float = a if entry.x == throwables[0] else a * 0.6
+						_overlay.draw_set_transform(at + Vector2(x, 0), 0.0, Vector2(0.8, 0.8))
+						Throwables.draw(_overlay, entry.x, Vector2.ZERO, 0.0, false, ta)
+						_overlay.draw_set_transform(Vector2.ZERO)
+						PixelText.draw_on(_overlay, at + Vector2(x + 5, 1), "%d" % entry.y, Color(1, 1, 1, ta))
+						x += 14.0
+		if on:
+			_overlay.draw_rect(Rect2(at + Vector2(-3, 6), Vector2(7, 1)), Color(color, fade))
+
+
 ## The shield strapped to the player's back (rotates with the sprite during a roll).
+## Hand-drawn shield: inside on the back normally; during a roll the outside face, squished
+## horizontally, over the back of the body (where the shield collision is), brightened
+## while it's actually blocking. Children of the sprite, so they spin with the roll.
+func _update_shield_sprites() -> void:
+	var back_side: float = 1.0 if sprite.flip_h else -1.0  # facing right -> back is left
+	var rolling: bool = roll_phase == RollPhase.ROLLING
+	# Sliding: the shield's outside face lies flat under the knight, drawn in front of the
+	# legs, so they sit in it like a sled.
+	var sled: bool = _slide_blend > 0.5 and not rolling
+	if _shield_back != null:
+		_shield_back.visible = (not rolling and not sled) or _shield_front == null
+		_shield_back.flip_h = sprite.flip_h
+		_shield_back.position = Vector2(back_side * SHIELD_BACK_OFFSET.x, SHIELD_BACK_OFFSET.y)
+		_shield_back.scale = Vector2(1.0, SHIELD_STRETCH)
+	if _shield_front != null:
+		_shield_front.visible = rolling or sled
+		_shield_front.flip_h = sprite.flip_h
+		if sled:
+			_shield_front.position = Vector2(back_side * SLIDE_SHIELD_POS.x, SLIDE_SHIELD_POS.y)
+			_shield_front.scale = SLIDE_SHIELD_SCALE
+			_shield_front.rotation = PI * 0.5  # turned flat
+		else:
+			_shield_front.position = Vector2(back_side * SHIELD_FRONT_OFFSET, 0)
+			_shield_front.scale = Vector2(SHIELD_FRONT_SQUISH, SHIELD_STRETCH)
+			_shield_front.rotation = 0.0
+		var glow: float = 1.35 if is_shield_active() else 1.0
+		_shield_front.modulate = Color(glow, glow, glow)
+
+
 func _draw_shield() -> void:
+	if _shield_back != null or _shield_front != null:
+		return  # hand-drawn shield in use
 	var active: bool = is_shield_active()
 	var r := Rect2(-SHIELD_SIZE * 0.5, SHIELD_SIZE)
 	_shield_visual.draw_rect(r, Color(0.85, 0.92, 1.0) if active else Color(0.5, 0.53, 0.6))
@@ -1580,6 +1841,38 @@ static func _padded(tex: Texture2D) -> Texture2D:
 	if joint.x >= 0:
 		_joints[result] = joint
 	return result
+
+
+## Visual only: re-dress this knight in a new color / helmet without rebuilding it (the
+## hub's wardrobe uses this so the change shows instantly).
+func apply_look(new_color: Color, helmet_name: String) -> void:
+	color = new_color
+	if _light != null:
+		_light.color = color.lerp(Color.WHITE, 0.5)
+	if _anims.is_empty():
+		if sprite != null:
+			sprite.texture = _make_body_texture(color)
+		return
+	for anim: String in _anims.keys():
+		var tinted_frames: Array[Texture2D] = []
+		for frame: Texture2D in load_frames(ANIM_DIR.path_join(anim)):
+			tinted_frames.append(tinted(frame, color))
+		_anims[anim] = tinted_frames
+	var frames: Array[Texture2D] = _anims.get(_anim_name, _anims["idle"])
+	sprite.texture = frames[clampi(_anim_frame, 0, frames.size() - 1)]
+	var inside: Array[Texture2D] = load_frames(SHIELD_DIR.path_join("inside"))
+	var outside: Array[Texture2D] = load_frames(SHIELD_DIR.path_join("outside"))
+	if _shield_back != null and not inside.is_empty():
+		_shield_back.texture = tinted(inside[0], color)
+	if _shield_front != null and not outside.is_empty():
+		_shield_front.texture = tinted(outside[0], color)
+	var helmet: Texture2D = helmet_texture(helmet_name)
+	if _helmet != null and helmet != null:
+		_helmet.texture = tinted(helmet, color)
+	if _arm != null:
+		_arm_texture = tinted(arm_texture(), color)
+		for piece: Sprite2D in [_arm_upper, _arm_stretch, _arm_fist]:
+			piece.texture = _arm_texture
 
 
 func _arm_piece() -> Sprite2D:
