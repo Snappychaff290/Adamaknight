@@ -38,6 +38,9 @@ func _ready() -> void:
 	world.name = "World"
 	world.kills_to_win = GameSession.kills_to_win
 	world.kill_y = level_def.size.y + 200.0
+	var online: bool = Net.is_online()
+	if online:
+		world.rng_seed = int(Net.match_settings["seed"])
 	_apply_mode(level_def, training)
 	stage.add_child(world)
 
@@ -57,16 +60,32 @@ func _ready() -> void:
 	var slots: Array[int] = GameSession.active_slots()
 	if training:
 		slots = [0] as Array[int]
+	if online:
+		# Online: one player per lobby member, in roster order, with their own look.
+		slots = [] as Array[int]
+		var colors: Array[int] = []
+		var helmets: PackedStringArray = []
+		for i: int in Net.roster.size():
+			slots.append(i)
+			colors.append(int(Net.roster[i]["color"]))
+			helmets.append(str(Net.roster[i]["helmet"]))
+		Palette.set_slot_colors(colors)
+		Palette.set_slot_helmets(helmets)
 	Palette.set_player_slots(slots)
 	for i: int in slots.size():
 		var slot: int = slots[i]
 		var p := Player.new()
 		p.setup(i, Palette.slot_color(slot), world.spawn_points[i % world.spawn_points.size()], player_tuning)
 		world.add_player(p)
-		if GameSession.slot_kinds[slot] == GameSession.SlotKind.AI and not training:
+		if online:
+			if i == Net.local_index:
+				world.set_device(i, GameSession.slot_devices[0])
+		elif GameSession.slot_kinds[slot] == GameSession.SlotKind.AI and not training:
 			world.set_bot(i, true)
 		else:
 			world.set_device(i, GameSession.slot_devices[slot])
+	if online:
+		world.net = Net  # lockstep: Net steps the world
 
 	var camera := ShakeCamera.new()
 	camera.position = ARENA_SIZE * 0.5
@@ -164,7 +183,8 @@ func _items_on(training: bool) -> bool:
 ## Debug keys. F1: toggle AI control of the second player.
 func _unhandled_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
-	if key != null and key.pressed and not key.echo and key.physical_keycode == KEY_F1 and world.players.size() > 1:
+	if key != null and key.pressed and not key.echo and key.physical_keycode == KEY_F1 and world.players.size() > 1 \
+			and not Net.is_online():
 		world.set_bot(1, not world.is_bot(1))
 
 

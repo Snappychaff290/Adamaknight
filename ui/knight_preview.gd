@@ -4,8 +4,8 @@ extends Control
 ## armor in the slot's chosen color (same baked tint as in a match). Dimmed when the
 ## slot is OFF. Menu-only, visual only.
 
-## Art pixels -> menu pixels.
-const ZOOM: float = 2.0
+## Art pixels -> menu pixels (whole numbers keep the pixels even).
+var zoom: float = 2.0
 
 var _color: Color = Color(-1, -1, -1)
 var _helmet_name: String = ""
@@ -16,7 +16,7 @@ var _time: float = 0.0
 
 
 func _init() -> void:
-	custom_minimum_size = Vector2(0, Player.BODY_SIZE.y * ZOOM + 4.0)
+	custom_minimum_size = Vector2(0, Player.BODY_SIZE.y * zoom + 4.0)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
@@ -50,8 +50,8 @@ func _draw() -> void:
 	var tex: Texture2D = _frames[int(_time * float(Player.ANIM_FPS["idle"])) % _frames.size()]
 	var tex_size: Vector2 = tex.get_size()
 	# Centered, feet near the bottom, whole art pixels.
-	var origin := Vector2(roundf(size.x * 0.5), size.y - 2.0 - tex_size.y * ZOOM * 0.5 + 1.0 * ZOOM)
-	draw_set_transform(origin, 0.0, Vector2(ZOOM, ZOOM))
+	var origin := Vector2(roundf(size.x * 0.5), size.y - 2.0 - tex_size.y * zoom * 0.5 + 1.0 * zoom)
+	draw_set_transform(origin, 0.0, Vector2(zoom, zoom))
 	var body_at: Vector2 = (-tex_size * 0.5).round()
 	draw_texture(tex, body_at)
 	if _helmet != null:

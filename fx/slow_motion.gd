@@ -77,6 +77,13 @@ func _process(delta: float) -> void:
 
 	if world == null:
 		return
+	if world.net != null and not Net.is_host:
+		# Online client: the host decides the time scale (it arrives with every frame).
+		# Only mirror it for visuals.
+		world.slowmo_amount = clampf((normal - world.time_scale) / maxf(normal - min_scale, 0.001), 0.0, 1.0)
+		for node: Node in get_tree().get_nodes_in_group(&"fx_particles"):
+			(node as GPUParticles2D).speed_scale = world.time_scale
+		return
 	var current: float = world.time_scale
 	var rate: float = slow_in_rate if target < current else speed_up_rate
 	current = lerpf(current, target, 1.0 - exp(-rate * real_dt))

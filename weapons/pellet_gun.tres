@@ -1,19 +1,15 @@
-[gd_resource type="Resource" script_class="WeaponDef" format=3]
+[gd_resource type="Resource" script_class="WeaponDef" format=3 uid="uid://dieci7pj7cedn"]
 
-[ext_resource type="Script" path="res://weapons/weapon_def.gd" id="1"]
+[ext_resource type="Script" uid="uid://bksvqrxkld7t0" path="res://weapons/weapon_def.gd" id="1"]
 
 [resource]
 script = ExtResource("1")
 display_name = "PELLET"
 color = Color(0.65, 1, 0.55, 1)
 gun_length = 9.0
-auto_fire = false
-cooldown_ticks = 12
-charge_ticks = 0
 recoil = 70.0
 spread_degrees = 4.0
 clip_size = 10
-clips = 3
 reload_ticks = 45
 shot_class = 0
 inherit_velocity = 0.35
@@ -22,8 +18,5 @@ shot_speed = 220.0
 shot_damage = 8
 shot_radius = 2.5
 shot_gravity = 160.0
-catchable = true
-piercing = false
-beam_length = 0.0
 knockback_mult = 0.5
 lifetime_ticks = 240

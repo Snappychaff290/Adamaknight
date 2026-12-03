@@ -71,6 +71,23 @@ func pressed_mask() -> int:
 		| (EQUIP_THROWABLE if equip_throwable_pressed else 0)
 
 
+## Compact form for the network: [move.x, move.y, aim.x, aim.y, pad.x, pad.y, stick, held, pressed].
+func to_array() -> Array:
+	return [move.x, move.y, aim.x, aim.y, pad_move.x, pad_move.y, aim_is_stick, held_mask(), pressed_mask()]
+
+
+static func from_array(a: Array) -> PlayerInput:
+	var inp := PlayerInput.new()
+	if a.size() < 9:
+		return inp
+	inp.move = Vector2(a[0], a[1])
+	inp.aim = Vector2(a[2], a[3])
+	inp.pad_move = Vector2(a[4], a[5])
+	inp.aim_is_stick = a[6]
+	inp.set_buttons(a[7], a[8])
+	return inp
+
+
 func copy() -> PlayerInput:
 	var c := PlayerInput.new()
 	c.move = move

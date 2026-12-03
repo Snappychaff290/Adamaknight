@@ -33,6 +33,7 @@ var _page_levels: Control
 var _page_controls: Control
 ## Item toggles + spawn frequency.
 var _page_items: Control
+var _page_online: OnlinePage
 var _mode_button: Button
 var _items_button: Button
 var _item_buttons: Array[Button] = []
@@ -74,8 +75,13 @@ func _ready() -> void:
 	_page_levels = _build_level_page()
 	_page_controls = _build_controls_page()
 	_page_items = _build_items_page()
+	_page_online = OnlinePage.new()
+	_page_online.back_requested.connect(func() -> void: _show_page(_page_main))
+	add_child(_page_online)
 	if GameSession.menu_start_page == "levels":
 		_show_page(_page_levels)
+	elif GameSession.menu_start_page == "online":
+		_show_page(_page_online)
 	else:
 		_show_page(_page_main)
 	GameSession.menu_start_page = ""
@@ -106,6 +112,9 @@ func _build_main_page() -> Control:
 	_first_main_button = MenuStyle.button("PLAY")
 	_first_main_button.pressed.connect(func() -> void: _show_page(_page_setup))
 	box.add_child(_first_main_button)
+	var online := MenuStyle.button("ONLINE")
+	online.pressed.connect(func() -> void: _show_page(_page_online))
+	box.add_child(online)
 	var training := MenuStyle.button("TRAINING")
 	training.pressed.connect(GameSession.start_training)
 	box.add_child(training)
@@ -331,6 +340,7 @@ func _show_page(page: Control) -> void:
 	_page_levels.visible = page == _page_levels
 	_page_controls.visible = page == _page_controls
 	_page_items.visible = page == _page_items
+	_page_online.visible = page == _page_online
 	if page == _page_main:
 		_first_main_button.grab_focus()
 	elif page == _page_setup:
@@ -341,12 +351,19 @@ func _show_page(page: Control) -> void:
 	elif page == _page_items:
 		_refresh_items()
 		_frequency_button.grab_focus()
+	elif page == _page_online:
+		_page_online.focus_first()
 	else:
 		_controls_back.grab_focus()
 
 
 ## Esc / B goes back one page.
 func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel") and _page_online.visible:
+		if Net.state == Net.State.OFFLINE:
+			_show_page(_page_main)
+			get_viewport().set_input_as_handled()
+		return  # in a lobby: use LEAVE LOBBY (B shouldn't drop you out by accident)
 	if event.is_action_pressed("ui_cancel") and not _page_main.visible:
 		_show_page(_page_setup if (_page_levels.visible or _page_items.visible) else _page_main)
 		get_viewport().set_input_as_handled()

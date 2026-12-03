@@ -19,6 +19,7 @@ config/icon="res://icon.svg"
 
 InputSetup="*res://autoload/input_setup.gd"
 GameSession="*res://autoload/game_session.gd"
+Net="*res://autoload/net.gd"
 
 [debug]
 

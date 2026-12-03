@@ -96,8 +96,20 @@ func start_match() -> void:
 	get_tree().change_scene_to_file(MATCH_SCENE)
 
 
-## Restart whatever is running (a match or the training room).
+## Online match (called by Net once the host's settings are applied).
+func start_online_match() -> void:
+	training = false
+	get_tree().paused = false
+	get_tree().change_scene_to_file(MATCH_SCENE)
+
+
+## Restart whatever is running (a match or the training room). Online: only the host
+## can, and it restarts for everyone.
 func restart() -> void:
+	if Net.is_online():
+		if Net.is_host:
+			Net.restart_match()
+		return
 	if training:
 		start_training()
 	else:
@@ -112,14 +124,22 @@ func start_training() -> void:
 
 
 func go_to_menu() -> void:
+	if Net.is_online():
+		Net.leave()  # leaving an online match from a menu button
 	training = false
 	get_tree().paused = false
 	Palette.set_player_slots([] as Array[int])
+	# Online matches use each player's own look; restore this machine's choices.
+	Palette.set_slot_colors(slot_colors)
+	Palette.set_slot_helmets(slot_helmets)
 	get_tree().change_scene_to_file(MENU_SCENE)
 
 
 ## Back to the menu, straight to the level select (keeps the player setup).
 func go_to_level_select() -> void:
+	if Net.is_online():
+		Net.back_to_lobby()  # host: everyone back to the lobby to pick a new level
+		return
 	menu_start_page = "levels"
 	go_to_menu()
 

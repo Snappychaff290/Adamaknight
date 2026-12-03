@@ -37,6 +37,17 @@ extends Node2D
 var world: GameWorld
 var camera: ShakeCamera
 var debris: Debris
+var body_parts: BodyParts
+## Last hit direction per player (the death pop-apart flies that way).
+var _last_hit_dir: Dictionary = {}
+## Comic impact words.
+const WORDS_PUNCH := ["BONK!", "POW!", "WHAM!", "THWACK!"]
+const WORDS_REFLECT := ["CLANG!", "TING!", "DENIED!"]
+const WORDS_BOOM := ["KABOOM!", "BOOM!", "KA-BLAM!"]
+const WORDS_BIG_HIT := ["WHACK!", "SMACK!", "OOF!"]
+const WORD_GOLD := Color(1.0, 0.88, 0.3)
+## Damage at or above this gets an impact word and dizzy stars.
+@export var big_hit_damage: int = 25
 var sfx: Sfx
 var _flash_tweens: Dictionary = {}
 var _rng := RandomNumberGenerator.new()  # visual-only randomness
@@ -104,6 +115,9 @@ func _ready() -> void:
 	debris = Debris.new()
 	debris.world = world
 	add_child(debris)
+	body_parts = BodyParts.new()
+	body_parts.world = world
+	add_child(body_parts)
 	sfx = Sfx.new()
 	sfx.world = world
 	add_child(sfx)
@@ -176,6 +190,8 @@ func _on_player_punched(player_id: int, pos: Vector2, dir: Vector2, hit_surface:
 		_kick(dir, 2.5)
 	elif not hit_player:
 		Sparks.burst(self, pos, dir, Color(1, 1, 1, 0.8), 3, 20.0, 90.0, 0.12)  # whiff swoosh
+	if hit_player:
+		ComicText.spawn(self, pos, _pick(WORDS_PUNCH), WORD_GOLD, 12)
 	sfx.play("punch", 1.0 if (hit_surface or hit_player) else 1.4)
 
 
@@ -193,6 +209,7 @@ func _on_weapon_exploded(pos: Vector2, owner_id: int) -> void:
 	_light_flash(pos, Color(1.0, 0.75, 0.45), 3.5, 1.6, 0.25)
 	debris.add_blast_mark(pos, 14.0)
 	debris.add_chunks(pos, Vector2.UP, 14, 260.0, 80.0)
+	ComicText.spawn(self, pos + Vector2(0, -6), _pick(WORDS_BOOM), Color(1.0, 0.55, 0.2), 16, 0.9)
 	_kick(Vector2.UP, 5.0)
 	if camera != null:
 		camera.add_trauma(0.3)
@@ -201,6 +218,9 @@ func _on_weapon_exploded(pos: Vector2, owner_id: int) -> void:
 
 func _on_weapon_picked_up(player_id: int, pos: Vector2, weapon_id: int) -> void:
 	var item_col: Color = PickupManager.item_color(weapon_id)
+	var picker: Player = world.get_player(player_id)
+	if picker != null and not PickupManager.is_throwable(weapon_id):
+		picker.visual_gun_wobble()
 	RingPop.spawn(self, pos, item_col, 10.0, 3.0, 0.12)
 	Sparks.burst(self, pos, Vector2.UP, item_col, 8, 180.0, 70.0, 0.3)
 	_flash_player(player_id, 0.35, 0.0)
@@ -258,6 +278,7 @@ func _on_blocked(pos: Vector2, dir: Vector2, player_id: int) -> void:
 	RingPop.spawn(self, pos, Color.WHITE, 4.0, 26.0, 0.18)
 	RingPop.spawn(self, pos, c, 2.0, 16.0, 0.26)
 	_flash_player(player_id, 0.7, 0.0)
+	ComicText.spawn(self, pos, _pick(WORDS_REFLECT), Color(0.75, 0.9, 1.0), 11, 0.6)
 	_kick(dir, kick_block)
 	if camera != null:
 		camera.add_trauma(shake_block)
@@ -306,15 +327,23 @@ func _on_player_hit(player_id: int, pos: Vector2, dir: Vector2, damage: int) -> 
 	RingPop.spawn(self, pos, Color.WHITE, 2.0, 12.0, 0.1)
 	_light_flash(pos, Color(1, 0.5, 0.35), 2.2, 0.8, 0.1)
 	_flash_player(player_id, 1.0, flash_hold)
+	_last_hit_dir[player_id] = dir
 	var p: Player = world.get_player(player_id)
 	if p != null:
 		p.visual_squash(squash_hit)
+		if damage >= big_hit_damage:
+			p.visual_dizzy(0.9)  # seeing stars
+			ComicText.spawn(self, pos + Vector2(0, -10), _pick(WORDS_BIG_HIT), Color(1.0, 0.6, 0.35), 12)
 	_kick(dir, kick_hit)
 	sfx.play("hit")
 
 
 func _on_player_died(player_id: int, pos: Vector2) -> void:
 	var c: Color = Palette.player_color(player_id)
+	var victim: Player = world.get_player(player_id)
+	if victim != null:
+		body_parts.pop(victim, _last_hit_dir.get(player_id, Vector2.UP))
+		_last_hit_dir.erase(player_id)
 	Sparks.burst(self, pos, Vector2.UP, c, 40, 180.0, 260.0, 0.6)
 	Sparks.burst(self, pos, Vector2.UP, Color.WHITE, 16, 180.0, 180.0, 0.4)
 	RingPop.spawn(self, pos, c, 4.0, 40.0, 0.3)
@@ -323,6 +352,10 @@ func _on_player_died(player_id: int, pos: Vector2) -> void:
 	if camera != null:
 		camera.add_trauma(shake_death)
 	sfx.play("death")
+
+
+func _pick(words: Array) -> String:
+	return words[_rng.randi_range(0, words.size() - 1)]
 
 
 func _on_player_respawned(player_id: int, pos: Vector2) -> void:

@@ -95,6 +95,12 @@ extends Node2D
 @export var grenade_rest_speed: float = 40.0
 ## A roll shield bats a grenade back toward its thrower at speed x this (at least throw speed).
 @export var grenade_bat_speed_mult: float = 1.2
+## Bouncing off a player's body: fraction of the speed into the body that comes back out,
+## and how much of that impact pushes the player (momentum transfer).
+@export var grenade_body_restitution: float = 0.5
+@export var grenade_body_push_mult: float = 0.35
+## Your own grenade only bounces off you after this many ticks (so it can leave your hand).
+@export var grenade_owner_bump_delay_ticks: int = 20
 @export_group("Thrown weapon bounces")
 ## A thrown weapon only explodes on a surface it hits nearly head-on: within this many
 ## degrees of straight into it. Shallower hits bounce off instead.
@@ -366,8 +372,18 @@ func _tick_grenade(p: Projectile, players: Array[Player]) -> void:
 			to = wall["position"]
 
 	var impact: bool = Throwables.IMPACT[p.weapon_id]
+	if p.bump_cooldown > 0:
+		p.bump_cooldown -= 1
 	for pl: Player in players:
-		if not pl.alive or pl.player_id == p.owner_id:
+		if not pl.alive:
+			continue
+		if pl.player_id == p.owner_id:
+			# Your own grenade never explodes on you or gets caught by you here, but once
+			# it's had time to leave your hand it bounces off you like off anyone.
+			if p.bump_cooldown == 0 and p.age_ticks > grenade_owner_bump_delay_ticks:
+				var own_t: float = Collide.segment_rect_t(from, to, _body_rect(pl, p.radius))
+				if own_t >= 0.0 and _grenade_bump(p, pl, from.lerp(to, own_t)):
+					return
 			continue
 		if pl.is_grab_active() \
 				and Collide.segment_circle(from, to, pl.grab_center(), pl.tuning.grab_radius + p.radius):
@@ -386,6 +402,11 @@ func _tick_grenade(p: Projectile, players: Array[Player]) -> void:
 		if body_t >= 0.0:
 			_explode(p, from.lerp(to, body_t), players, true)
 			return
+		# Non-impact grenades (frags) hit the body and bounce off it, pushing the player.
+		if not impact and p.bump_cooldown == 0:
+			var bump_t: float = Collide.segment_rect_t(from, to, _body_rect(pl, p.radius))
+			if bump_t >= 0.0 and _grenade_bump(p, pl, from.lerp(to, bump_t)):
+				return
 
 	p.position = to
 	if wall.is_empty():
@@ -401,6 +422,52 @@ func _tick_grenade(p: Projectile, players: Array[Player]) -> void:
 		p.resting = true
 	if impact_speed > 60.0:
 		world.grenade_bounced.emit(to, normal)
+
+
+## The player's body box (the movement collision, bigger than the hurtbox), grown by `r`.
+func _body_rect(pl: Player, r: float) -> Rect2:
+	var size: Vector2 = Player.COLLISION_SIZE
+	return Rect2(pl.global_position - size * 0.5, size).grow(r)
+
+
+## A grenade hits `pl`'s body at `contact`: it bounces off the face it hit, and the
+## impact (relative velocity into the body) pushes the player a little. A grenade lying
+## still gets kicked along by whoever walks into it. Returns true if it bounced.
+func _grenade_bump(p: Projectile, pl: Player, contact: Vector2) -> bool:
+	var rect: Rect2 = _body_rect(pl, p.radius)
+	# Face normal: the side of the box the contact is closest to.
+	var d_left: float = absf(contact.x - rect.position.x)
+	var d_right: float = absf(rect.end.x - contact.x)
+	var d_top: float = absf(contact.y - rect.position.y)
+	var d_bottom: float = absf(rect.end.y - contact.y)
+	var normal := Vector2.LEFT
+	var best: float = d_left
+	if d_right < best:
+		best = d_right
+		normal = Vector2.RIGHT
+	if d_top < best:
+		best = d_top
+		normal = Vector2.UP
+	if d_bottom < best:
+		normal = Vector2.DOWN
+	var rel: Vector2 = p.velocity - pl.velocity
+	var into_speed: float = rel.dot(normal)
+	if into_speed >= 0.0:
+		if not p.resting:
+			return false  # already moving away from the body
+		into_speed = -absf(pl.velocity.x) * 0.5 - 20.0  # walked into a resting grenade
+	var rel_into: Vector2 = normal * into_speed
+	var rel_along: Vector2 = rel - rel_into
+	p.velocity = pl.velocity + rel_along * grenade_bounce_friction - rel_into * grenade_body_restitution
+	if p.resting:
+		p.velocity.y = minf(p.velocity.y, -60.0)  # kicked: pops up a little
+	p.resting = false
+	p.position = contact + normal * 1.0
+	p.bump_cooldown = 6
+	# Momentum transfer: the impact shoves the player away from the grenade.
+	pl.velocity += rel_into * grenade_body_push_mult
+	world.grenade_bounced.emit(contact, normal)
+	return true
 
 
 ## A roll shield bats a grenade back toward whoever threw it (with a little lift);

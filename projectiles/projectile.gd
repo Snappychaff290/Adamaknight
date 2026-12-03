@@ -44,6 +44,8 @@ var bounces: int = 0
 var fuse_left: int = 0
 ## Grenades: lying still on a floor (no physics until something moves it).
 var resting: bool = false
+## Grenades: ticks before it can bounce off a player again (no sticking inside a body).
+var bump_cooldown: int = 0
 ## Where an ownerless shot came from (a turret): a roll shield sends it back there.
 ## Vector2.INF = not set.
 var source_pos: Vector2 = Vector2.INF
@@ -124,7 +126,7 @@ func _draw_visual() -> void:
 		# The gun itself, tumbling through the air.
 		var spin := Vector2.RIGHT.rotated(age_ticks * 0.45)
 		var def: WeaponDef = Weapons.get_def(weapon_id)
-		var half: float = (def.gun_length if def != null else 6.0) * 0.5 + 1.0
+		var half: float = (Weapons.visual_length(weapon_id) if def != null else 6.0) * 0.5 + 1.0
 		_visual.draw_circle(Vector2.ZERO, radius + 2.0, Color(c, 0.3))
 		Weapons.draw_gun(_visual, weapon_id, -spin * half, spin)
 		return

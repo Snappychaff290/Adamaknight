@@ -64,7 +64,7 @@ func _test_roll_shield_reflects_to_shooter() -> void:
 	var saw_hitstop: bool = false
 	var saw_rolling: bool = false
 	for t: int in 20:
-		var inp := _input(Vector2.LEFT)
+		var inp := _make_input(Vector2.LEFT)
 		inp.set_buttons(PlayerInput.ROLL, PlayerInput.ROLL if t == 0 else 0)
 		await _step(inp)
 		saw_rolling = saw_rolling or player.roll_phase == Player.RollPhase.ROLLING
@@ -91,7 +91,7 @@ func _test_roll_with_shield_turned_away_gets_hit() -> void:
 	var start_health: int = player.health
 	var proj: Projectile = world.projectiles.spawn(ENEMY_ID, player.global_position + Vector2(20, 0), Vector2(-240, 0), 20)
 	for t: int in 10:
-		var inp := _input(Vector2.RIGHT)  # facing the shot, shield on the back (left)
+		var inp := _make_input(Vector2.RIGHT)  # facing the shot, shield on the back (left)
 		inp.set_buttons(PlayerInput.ROLL, PlayerInput.ROLL if t == 0 else 0)
 		await _step(inp)
 	_check(not proj.alive or proj.owner_id == ENEMY_ID, "roll: shot not reflected by a shield facing away")
@@ -104,7 +104,7 @@ func _test_back_hit_without_roll_damages_and_freezes() -> void:
 	var proj: Projectile = world.projectiles.spawn(ENEMY_ID, player.global_position + Vector2(48, 0), Vector2(-240, 0), 20)
 	var max_hitstop: int = 0
 	for t: int in 20:
-		await _step(_input(Vector2.LEFT))  # back turned to the shot
+		await _step(_make_input(Vector2.LEFT))  # back turned to the shot
 		max_hitstop = maxi(max_hitstop, world.hitstop_ticks)
 	_check(not is_instance_valid(proj) or not proj.alive, "hit: projectile consumed")
 	_check(player.health == start_health - 20, "hit: player took damage (%d -> %d)" % [start_health, player.health])
@@ -116,7 +116,7 @@ func _test_grab_and_throw() -> void:
 	var held: bool = false
 	var pressed_once: bool = false
 	for t: int in 20:
-		var inp := _input(Vector2.RIGHT)
+		var inp := _make_input(Vector2.RIGHT)
 		# Grab is a single-tick check: press when the shot is in reach next tick.
 		var reach: float = player.tuning.grab_radius + proj.radius + 4.0
 		if not pressed_once and proj.position.distance_to(player.grab_center()) <= reach:
@@ -130,7 +130,7 @@ func _test_grab_and_throw() -> void:
 			break
 	_check(held, "grab: projectile becomes HELD")
 	_check(player.held_projectile_id == proj.id, "grab: player holds it")
-	var release := _input(Vector2.UP)
+	var release := _make_input(Vector2.UP)
 	release.set_buttons(PlayerInput.ROLL, PlayerInput.ROLL)  # release grab + roll at once
 	await _step(release)
 	_check(proj.state == Projectile.State.FLYING, "throw: thrown the moment grab is released")
@@ -141,7 +141,7 @@ func _test_grab_and_throw() -> void:
 
 
 func _test_grab_whiff_recovery() -> void:
-	var inp := _input(Vector2.RIGHT)
+	var inp := _make_input(Vector2.RIGHT)
 	inp.set_buttons(PlayerInput.GRAB, PlayerInput.GRAB)
 	await _step(inp)
 	await _idle(player.tuning.grab_active_ticks)
@@ -153,7 +153,7 @@ func _test_laser_cannot_be_caught() -> void:
 	var start_health: int = player.health
 	var proj: Projectile = world.projectiles.spawn_from_weapon(Weapons.LASER, ENEMY_ID, player.global_position + Vector2(60, 0), Vector2.LEFT)
 	for t: int in 20:
-		var inp := _input(Vector2.RIGHT)
+		var inp := _make_input(Vector2.RIGHT)
 		inp.set_buttons(PlayerInput.GRAB, PlayerInput.GRAB)  # mash grab every tick
 		await _step(inp)
 	_check(not is_instance_valid(proj) or proj.state != Projectile.State.HELD, "laser: cannot be caught")
@@ -165,7 +165,7 @@ func _test_thrown_weapon_explodes_through_roll() -> void:
 	var start_health: int = player.health
 	var thrown: Projectile = world.projectiles.spawn_thrown_weapon(Weapons.PELLET, ENEMY_ID, player.global_position + Vector2(40, -6), Vector2(-340, 0))
 	for t: int in 30:
-		var inp := _input(Vector2.LEFT)  # back shield toward the incoming gun
+		var inp := _make_input(Vector2.LEFT)  # back shield toward the incoming gun
 		inp.set_buttons(PlayerInput.ROLL, PlayerInput.ROLL if t == 0 else 0)
 		await _step(inp)
 	_check(not is_instance_valid(thrown) or not thrown.alive, "thrown weapon: exploded")
@@ -180,7 +180,7 @@ func _test_clip_reload_and_empty() -> void:
 	var def: WeaponDef = Weapons.get_def(Weapons.BEAM)
 	var shots: int = 0
 	for t: int in def.clips * (def.reload_ticks + def.cooldown_ticks + 20):
-		var inp := _input(Vector2.UP)
+		var inp := _make_input(Vector2.UP)
 		inp.set_buttons(PlayerInput.SHOOT, PlayerInput.SHOOT if t % 4 == 0 else 0)
 		var ammo_before: int = player.weapon_ammo[0]
 		await _step(inp)
@@ -197,7 +197,7 @@ func _test_punch_reflects_physical_only() -> void:
 	var pellet: Projectile = world.projectiles.spawn_from_weapon(Weapons.PELLET, ENEMY_ID, player.global_position + Vector2(14, 0), Vector2.LEFT)
 	pellet.gravity = 0.0
 	var laser: Projectile = world.projectiles.spawn_from_weapon(Weapons.LASER, ENEMY_ID, player.global_position + Vector2(14, -20), Vector2.LEFT)
-	var punch := _input(Vector2.RIGHT)
+	var punch := _make_input(Vector2.RIGHT)
 	punch.set_buttons(PlayerInput.SHOOT, PlayerInput.SHOOT)
 	await _step(punch)
 	_check(pellet.alive and pellet.owner_id == player.player_id, "punch: pellet now belongs to the puncher")
@@ -213,14 +213,14 @@ func _test_grenades() -> void:
 	var none: Array[int] = []
 	var one_frag: Array[int] = [Throwables.FRAG]
 	player.reset_loadout(none, one_frag)
-	var equip := _input(Vector2.RIGHT)
+	var equip := _make_input(Vector2.RIGHT)
 	equip.set_buttons(PlayerInput.EQUIP_THROWABLE, PlayerInput.EQUIP_THROWABLE)
 	await _step(equip)
 	_check(player.equipped == Player.Equip.THROWABLE, "grenade: equip button puts it in hand")
-	var throw := _input(Vector2.RIGHT)
+	var throw := _make_input(Vector2.RIGHT)
 	throw.set_buttons(PlayerInput.SHOOT, PlayerInput.SHOOT)
 	await _step(throw)  # press: winds up
-	await _step(_input(Vector2.RIGHT))  # release: throws
+	await _step(_make_input(Vector2.RIGHT))  # release: throws
 	var frag: Projectile = null
 	for p: Projectile in world.projectiles.projectiles:
 		if p.kind == Projectile.Kind.GRENADE:
@@ -234,14 +234,14 @@ func _test_grenades() -> void:
 	var stick_id: int = stick.id
 	var health_before: int = player.health
 	for t: int in 30:
-		await _step(_input(Vector2.RIGHT))
+		await _step(_make_input(Vector2.RIGHT))
 		if world.projectiles.find(stick_id) == null:
 			break
 	_check(world.projectiles.find(stick_id) == null, "stick grenade: explodes on touching a player")
 	_check(player.health < health_before or not player.alive, "stick grenade: the blast hurts")
 
 
-func _input(aim: Vector2) -> PlayerInput:
+func _make_input(aim: Vector2) -> PlayerInput:
 	var inp := PlayerInput.new()
 	inp.aim = aim
 	return inp
@@ -255,7 +255,7 @@ func _step(inp: PlayerInput) -> void:
 
 func _idle(ticks: int) -> void:
 	for t: int in ticks:
-		await _step(_input(Vector2.RIGHT))
+		await _step(_make_input(Vector2.RIGHT))
 
 
 func _check(ok: bool, what: String) -> void:

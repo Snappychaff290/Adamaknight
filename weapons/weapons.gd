@@ -18,6 +18,47 @@ const DEFS := [
 ]
 
 
+## Hand-drawn gun sprites: one folder per gun under GUN_SPRITE_DIR (first PNG used),
+## drawn pointing RIGHT with the grip at the BOTTOM-LEFT pixel. Missing = code-drawn gun.
+const GUN_SPRITE_DIR: String = "res://assets/sprites/guns"
+const GUN_SPRITES := ["pellet", "revolver", "beam", "plasma"]  # by weapon id
+
+## weapon id -> [padded texture, grip pivot, barrel length] (or [] when there's no sprite).
+static var _sprite_cache: Dictionary = {}
+
+
+## [texture, grip, length] for a gun's sprite, or [] if it has none.
+static func _sprite(weapon_id: int) -> Array:
+	if _sprite_cache.has(weapon_id):
+		return _sprite_cache[weapon_id]
+	var entry: Array = []
+	if weapon_id >= 0 and weapon_id < GUN_SPRITES.size():
+		var frames: Array[Texture2D] = Player.load_frames(GUN_SPRITE_DIR.path_join(GUN_SPRITES[weapon_id]))
+		if not frames.is_empty():
+			var tex: Texture2D = frames[0]
+			# Frames are padded by 1 px: the bottom-left art pixel is at (1, h - 2).
+			var grip := Vector2(1.0, tex.get_height() - 2.0)
+			# Barrel length: from the grip to the right edge of the art.
+			var img: Image = tex.get_image()
+			var right: int = 1
+			for x: int in img.get_width():
+				for y: int in img.get_height():
+					if img.get_pixel(x, y).a > 0.5:
+						right = maxi(right, x)
+			entry = [tex, grip, float(right - 1) + 1.0]
+	_sprite_cache[weapon_id] = entry
+	return entry
+
+
+## How far the gun reaches from the grip (the muzzle), in pixels.
+static func visual_length(weapon_id: int) -> float:
+	var sprite: Array = _sprite(weapon_id)
+	if not sprite.is_empty():
+		return sprite[2]
+	var def: WeaponDef = get_def(weapon_id)
+	return def.gun_length if def != null else 6.0
+
+
 static func get_def(weapon_id: int) -> WeaponDef:
 	if weapon_id < 0 or weapon_id >= COUNT:
 		return null
@@ -30,9 +71,19 @@ static func get_def(weapon_id: int) -> WeaponDef:
 ## - laser gun: medium barrel with a bright emitter tip and a fin on top;
 ## - beam gun: long twin rails with a gap between them;
 ## - orb gun: short fat barrel with a wide round mouth.
-static func draw_gun(canvas: CanvasItem, weapon_id: int, from: Vector2, dir: Vector2, alpha: float = 1.0) -> void:
+static func draw_gun(canvas: CanvasItem, weapon_id: int, from: Vector2, dir: Vector2, alpha: float = 1.0,
+		scale: Vector2 = Vector2.ONE) -> void:
 	var def: WeaponDef = get_def(weapon_id)
 	if def == null:
+		return
+	var sprite: Array = _sprite(weapon_id)
+	if not sprite.is_empty():
+		# Rotate about the grip to point along `dir`; mirrored vertically when pointing
+		# left so the grip stays underneath.
+		var flip: float = -1.0 if dir.x < 0.0 else 1.0
+		canvas.draw_set_transform(from.round(), dir.angle(), Vector2(scale.x, scale.y * flip))
+		canvas.draw_texture(sprite[0], -sprite[1], Color(1, 1, 1, alpha))
+		canvas.draw_set_transform(Vector2.ZERO)
 		return
 	var body := Color(def.color, alpha)
 	var dark := Color(def.color.darkened(0.5), alpha)

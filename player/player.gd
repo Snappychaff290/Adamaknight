@@ -160,6 +160,15 @@ var _render_alpha: float = 1.0
 var _squash: Vector2 = Vector2.ONE
 ## Pixels the gun is currently kicked back along the aim.
 var _gun_kick: float = 0.0
+## Visual only: dizzy stars after a big hit (seconds left).
+var _dizzy_left: float = 0.0
+## Visual only: the gun wobbles after a pickup (0..1, decays).
+var _gun_wobble: float = 0.0
+var _wobble_time: float = 0.0
+## Visual only: helmet follow-through (a damped spring that lags behind the body).
+var _helmet_lag: Vector2 = Vector2.ZERO
+var _helmet_lag_vel: Vector2 = Vector2.ZERO
+var _prev_velocity: Vector2 = Vector2.ZERO
 ## 1 right after a punch, decaying to 0 (drives the fist animation).
 var _punch_anim: float = 0.0
 ## Current visual lean (radians).
@@ -1244,6 +1253,21 @@ func _update_animation(delta: float) -> void:
 
 
 ## Keeps the helmet on top of the body frame, mirrored with it (visual only).
+## Helmet follow-through: a damped spring pushed by the body's change in velocity, so
+## the helmet lags behind on landings, jumps and sudden stops, then settles (visual only).
+func _update_helmet_lag(delta: float) -> void:
+	var dt: float = clampf(delta, 0.001, 1.0 / 30.0)
+	var accel: Vector2 = (velocity - _prev_velocity) / dt
+	_prev_velocity = velocity
+	var force: Vector2 = -_helmet_lag * 420.0 - _helmet_lag_vel * 16.0 - accel * 0.12
+	_helmet_lag_vel += force * dt
+	_helmet_lag += _helmet_lag_vel * dt
+	_helmet_lag = _helmet_lag.clamp(Vector2(-2, -3), Vector2(2, 3))
+	if not alive:
+		_helmet_lag = Vector2.ZERO
+		_helmet_lag_vel = Vector2.ZERO
+
+
 func _update_helmet() -> void:
 	if _helmet == null:
 		return
@@ -1254,6 +1278,8 @@ func _update_helmet() -> void:
 	var neck := Vector2(helmet_size.x * 0.5, helmet_size.y - 1.0)
 	_helmet.offset = -neck
 	_helmet.position = at + neck
+	if roll_phase != RollPhase.ROLLING:
+		_helmet.position += _helmet_lag.round()  # follow-through: the head bobs behind the body
 	# Look along the aim: its angle above/below horizontal, clamped, mirrored when facing left.
 	var limit: float = deg_to_rad(HELMET_MAX_TILT_DEGREES)
 	var pitch: float = clampf(atan2(aim.y, absf(aim.x)), -limit, limit)
@@ -1332,6 +1358,52 @@ func visual_gun_kick(pixels: float) -> void:
 	_gun_kick = pixels
 
 
+## Visual only: dizzy stars circle the head for `seconds`.
+func visual_dizzy(seconds: float) -> void:
+	_dizzy_left = maxf(_dizzy_left, seconds)
+
+
+## Visual only: the gun wobbles in the hand (just picked up).
+func visual_gun_wobble() -> void:
+	_gun_wobble = 1.0
+	_wobble_time = 0.0
+
+
+## Visual only: what the body looks like right now, as separate pieces for the death
+## pop-apart. Each entry: {"tex", "region" (Rect2 in tex), "pos" (world center),
+## "angle", "flip", "kind"}. Body frame split into torso + two legs, plus helmet and arm.
+func visual_parts() -> Array[Dictionary]:
+	var parts: Array[Dictionary] = []
+	if sprite == null or sprite.texture == null:
+		return parts
+	var flip: bool = sprite.flip_h
+	var xf: Transform2D = sprite.global_transform
+	var tex: Texture2D = sprite.texture
+	var size: Vector2 = tex.get_size()
+	var split_y: float = roundf(size.y * 0.62)
+	var regions: Array[Rect2] = [
+		Rect2(0, 0, size.x, split_y),                                   # torso
+		Rect2(0, split_y, roundf(size.x * 0.5), size.y - split_y),       # leg
+		Rect2(roundf(size.x * 0.5), split_y, size.x - roundf(size.x * 0.5), size.y - split_y),
+	]
+	for r: Rect2 in regions:
+		var local: Vector2 = r.get_center() - size * 0.5
+		if flip:
+			local.x = -local.x
+		parts.append({"tex": tex, "region": r, "pos": xf * local, "angle": sprite.global_rotation, "flip": flip, "kind": "body"})
+	if _helmet != null and _helmet.visible:
+		var h_tex: Texture2D = _helmet.texture
+		var h_center: Vector2 = _helmet.global_transform * (_helmet.offset + h_tex.get_size() * 0.5)
+		parts.append({"tex": h_tex, "region": Rect2(Vector2.ZERO, h_tex.get_size()), "pos": h_center,
+			"angle": _helmet.global_rotation, "flip": _helmet.flip_h, "kind": "helmet"})
+	if _arm != null and _arm.visible and _arm_texture != null:
+		var a_size: Vector2 = _arm_texture.get_size()
+		var a_center: Vector2 = _arm.global_transform * Vector2(0, a_size.y * 0.5 - float(_arm_joint.y))
+		parts.append({"tex": _arm_texture, "region": Rect2(Vector2.ZERO, a_size), "pos": a_center,
+			"angle": _arm.global_rotation, "flip": sprite.flip_h, "kind": "arm"})
+	return parts
+
+
 func _process(delta: float) -> void:
 	if sprite == null:
 		return
@@ -1339,6 +1411,10 @@ func _process(delta: float) -> void:
 	_squash = _squash.lerp(SLIDE_POSE if sliding and alive else Vector2.ONE, settle)
 	_gun_kick = lerpf(_gun_kick, 0.0, settle)
 	_punch_anim = maxf(_punch_anim - delta * 7.0, 0.0)
+	_dizzy_left = maxf(_dizzy_left - delta, 0.0)
+	_gun_wobble = maxf(_gun_wobble - delta * 2.2, 0.0)
+	_wobble_time += delta
+	_update_helmet_lag(delta)
 	sprite.flip_h = facing < 0
 	if not _anims.is_empty():
 		_update_animation(delta)
@@ -1390,7 +1466,7 @@ func _draw_overlay() -> void:
 	_overlay.draw_colored_polygon(PackedVector2Array([marker + Vector2(0, 2), marker + Vector2(-2, -1), marker + Vector2(2, -1)]), color)
 	_overlay.draw_string(ThemeDB.fallback_font, marker + Vector2(-7, -3), Palette.player_label(player_id),
 		HORIZONTAL_ALIGNMENT_CENTER, 14.0, 7, color)
-	if staggered:
+	if staggered or _dizzy_left > 0.0:
 		# Dizzy stars circling the head.
 		var spin: float = Engine.get_process_frames() * 0.15
 		for k: int in 3:
@@ -1418,8 +1494,11 @@ func _draw_overlay() -> void:
 		_overlay.draw_rect(Rect2(fist - Vector2(2, 2), Vector2(4, 4)), color.lerp(Color.WHITE, 0.4 + 0.6 * _punch_anim))
 	if def != null:
 		var gun_from: Vector2 = aim * (5.0 - _gun_kick)
-		Weapons.draw_gun(_overlay, current_weapon_id(), gun_from, aim, 0.35 if weapon_is_empty() else 1.0)
-		var tip: Vector2 = gun_from + aim * def.gun_length
+		# Just picked up: the gun wobbles in the hand and settles.
+		var gun_dir: Vector2 = aim.rotated(sin(_wobble_time * 28.0) * 0.5 * _gun_wobble * _gun_wobble)
+		Weapons.draw_gun(_overlay, current_weapon_id(), gun_from, gun_dir, 0.35 if weapon_is_empty() else 1.0,
+			Vector2.ONE * (1.0 + 0.35 * _gun_wobble * _gun_wobble))
+		var tip: Vector2 = gun_from + aim * Weapons.visual_length(current_weapon_id())
 		if def.charge_ticks > 0 and charge > 0:
 			# Charge cue: a glow at the muzzle that grows, then snaps white when ready.
 			var ratio: float = float(charge) / float(def.charge_ticks)

@@ -193,8 +193,32 @@ func _ready() -> void:
 	material = FxResources.unshaded_material()
 
 
+## Visual only: per point, the item last seen there and when it appeared (seconds), for
+## the spawn bounce.
+var _seen_item: Array[int] = []
+var _appear_time: Array[float] = []
+
+
 func _process(_delta: float) -> void:
+	var now: float = Time.get_ticks_msec() / 1000.0
+	while _seen_item.size() < points.size():
+		_seen_item.append(-1)
+		_appear_time.append(-10.0)
+	for i: int in points.size():
+		if point_weapon[i] != _seen_item[i]:
+			_seen_item[i] = point_weapon[i]
+			if point_weapon[i] >= 0:
+				_appear_time[i] = now
 	queue_redraw()
+
+
+## Spawn bounce: drops in squashed-and-stretched like jelly, then settles (visual only).
+func _spawn_scale(i: int, now: float) -> Vector2:
+	var t: float = (now - _appear_time[i]) / 0.5
+	if t >= 1.0 or t < 0.0:
+		return Vector2.ONE
+	var wobble: float = sin(t * PI * 4.0) * (1.0 - t) * 0.45
+	return Vector2(1.0 - wobble, 1.0 + wobble) * minf(t * 4.0, 1.0)
 
 
 func _draw() -> void:
@@ -204,18 +228,20 @@ func _draw() -> void:
 			continue
 		var item_col: Color = item_color(point_weapon[i])
 		var pos: Vector2 = points[i] + Vector2(0, roundf(sin(time * 3.0 + i) * 2.0))
-		draw_circle(pos, 11.0, Color(item_col, 0.12))
-		draw_arc(pos, 11.0, 0.0, TAU, 20, Color(item_col, 0.45), 1.0)
+		var pop: Vector2 = _spawn_scale(i, time) if i < _appear_time.size() else Vector2.ONE
+		draw_circle(pos, 11.0 * pop.x, Color(item_col, 0.12))
+		draw_arc(pos, 11.0 * pop.x, 0.0, TAU, 20, Color(item_col, 0.45), 1.0)
 		if is_throwable(point_weapon[i]):
-			Throwables.draw(self, throwable_of(point_weapon[i]), pos)
+			draw_set_transform(pos, 0.0, pop)
+			Throwables.draw(self, throwable_of(point_weapon[i]), Vector2.ZERO)
+			draw_set_transform(Vector2.ZERO)
 			continue
-		var def: WeaponDef = Weapons.get_def(point_weapon[i])
-		Weapons.draw_gun(self, point_weapon[i], pos - Vector2(def.gun_length * 0.5, 0), Vector2.RIGHT)
+		var half: float = Weapons.visual_length(point_weapon[i]) * 0.5 * pop.x
+		Weapons.draw_gun(self, point_weapon[i], pos - Vector2(half, 0), Vector2.RIGHT, 1.0, pop)
 	for l: Loose in loose:
-		var def: WeaponDef = Weapons.get_def(l.weapon_id)
 		# Blink during the last 2 seconds before vanishing.
 		var left: int = loose_lifetime_ticks - l.age
 		if left < 120 and left % 12 < 6:
 			continue
 		var spin: Vector2 = Vector2.RIGHT if l.resting else Vector2.RIGHT.rotated(l.age * 0.5)
-		Weapons.draw_gun(self, l.weapon_id, l.pos - spin * def.gun_length * 0.5, spin)
+		Weapons.draw_gun(self, l.weapon_id, l.pos - spin * Weapons.visual_length(l.weapon_id) * 0.5, spin)

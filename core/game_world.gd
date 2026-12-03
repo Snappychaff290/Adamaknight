@@ -122,6 +122,9 @@ var _pace_accum: float = 0.0
 var slowmo_amount: float = 0.0
 
 var spawn_points: Array[Vector2] = []
+## Online play: when set, this drives stepping (lockstep over the network) instead of
+## local sampling. See autoload/net.gd.
+var net: Node
 var sampler := InputSampler.new()
 ## Presses made during hitstop, replayed on the next simulated tick.
 var _carried: Array[PlayerInput] = []
@@ -175,6 +178,9 @@ func get_player(id: int) -> Player:
 
 func _physics_process(_delta: float) -> void:
 	if not auto_sample_input:
+		return
+	if net != null:
+		net.call("drive", self)
 		return
 	# Sample every physics frame so no press is lost while slowed; only step when the
 	# pacing accumulator says a sim tick is due.
@@ -426,6 +432,18 @@ func kill_player(p: Player) -> void:
 				results_delay_left = results_delay_ticks
 				match_won.emit(i)
 				break
+
+
+## Online desync check: a hash of the important simulation state. Identical on every
+## machine as long as the simulations agree.
+func state_checksum() -> int:
+	var parts: Array = [tick, hitstop_ticks, scores]
+	for p: Player in players:
+		parts.append_array([p.global_position.snappedf(0.01), p.velocity.snappedf(0.01), p.health, p.alive, p.action, p.roll_phase])
+	parts.append(projectiles.projectiles.size())
+	for pr: Projectile in projectiles.projectiles:
+		parts.append(pr.position.snappedf(0.01))
+	return hash(parts)
 
 
 ## Starts the "3, 2, 1, GO" countdown (players can't act until it ends).

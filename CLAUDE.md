@@ -67,6 +67,12 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   `#00ff80` the chosen color itself, `#00fff0` darkest (`ARMOR_LIGHT` / `ARMOR_DARK` set
   the range). `#00ff00` is NOT armor: it's the joint marker. Match setup shows a live
   idle preview of each slot's knight in its color (`ui/knight_preview.gd`).
+- **Gun sprites:** `assets/sprites/guns/<name>/` (first PNG; `Weapons.GUN_SPRITES` by
+  weapon id: pellet = PELLET, revolver = LASER, beam = BEAM, plasma = ORB), drawn pointing
+  right with the grip at the bottom-left pixel. `Weapons.draw_gun` rotates the sprite about
+  the grip toward the aim (mirrored vertically when aiming left so the grip stays below);
+  `visual_length` (grip to the art's right edge) places the muzzle glow, pickups and
+  thrown guns. A gun without a sprite folder falls back to the code-drawn shape.
 - **Helmets:** body frames have no head; each helmet is its own folder,
   `assets/sprites/player/helmets/<name>/` holding one PNG (first PNG in the folder is
   used; the `helmets` folder is not an animation). `Player.helmet_names()` lists them
@@ -144,8 +150,11 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   `grenade_roll_throw_speed` when thrown during a dodge roll (roll to throw far); it arcs, bounces off surfaces
   (`grenade_bounce_*`) and comes to rest on floors (`resting`). The fuse
   (`fuse_left`, 2.5 s = 150 ticks, `Throwables.FUSE_TICKS`) starts at the throw and keeps
-  running while caught. **Frag:** explodes only when the fuse runs out; passes through
-  players. **Stick:** also explodes on touching any player but its owner (even lying on the
+  running while caught. **Frag:** explodes only when the fuse runs out. It hits players'
+  bodies (`_body_rect`, the movement box) and bounces off them (`_grenade_bump`,
+  `grenade_body_restitution`), pushing them by `grenade_body_push_mult` of the impact; a
+  resting one gets kicked along by whoever walks into it; your own bounces off you after
+  `grenade_owner_bump_delay_ticks`. **Stick:** also explodes on touching any player but its owner (even lying on the
   floor). The blast (`grenade_explosion_*`) hits everyone in range INCLUDING the owner and
   disarms. Grenades can be caught and thrown back (grab), batted back at the thrower by a
   roll shield (`_grenade_bat`) and punched away (anyone's; the batter/puncher becomes the
@@ -287,6 +296,39 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
 - Hits cause damage, knockback, hitstun and a global hitstop (`hit_hitstop_ticks`). Death
   awards a point and the player respawns after `respawn_ticks`.
 
+## Online play
+- Main menu > ONLINE (`ui/online_page.gd`). A player hosts a lobby, others join by its id.
+  **Steam**: `SteamTransport` (GodotSteam add-on in `addons/godotsteam`, reached via
+  `Engine.get_singleton("Steam")`; Valve's test app id 480 until the game has its own;
+  numeric lobby id; Steam relays, no port forwarding; everyone needs Steam running).
+  **LAN / IP**: `EnetTransport` (port 24567; join "ip" or "ip:port"; 127.0.0.1 runs two
+  copies on one PC). Both implement `NetTransport` (`net/`).
+- **Steam-installed Godot conflict:** the Steam build of Godot ships an OLDER
+  `steam_api64.dll` next to its exe, which Windows loads before the add-on's, so GodotSteam
+  fails with "Error 127: The specified procedure could not be found". Fix: copy
+  `addons/godotsteam/win64/steam_api64.dll` over the one in the Godot install folder (keep a
+  backup), or use the standalone Godot from godotengine.org. Exported games are unaffected.
+- Autoload `Net` (`autoload/net.gd`): lobby roster (host first; each player brings P1's
+  color + helmet), host's match settings ("start" message: seed, level, mode, goal,
+  items), and **delay-based lockstep through the host**: inputs are produced
+  `INPUT_DELAY` frames ahead and sent to the host; the host steps frame f only when it
+  has every player's input for f and broadcasts the frame (all inputs + its
+  `time_scale`), clients step frames in order. While `GameWorld.net` is set,
+  `GameWorld._physics_process` hands stepping to `Net.drive()`. Each machine samples only
+  its own player (P1's device). Clients mirror the host's time scale (SlowMotion doesn't
+  compute it there). Every `CHECKSUM_EVERY` frames clients send
+  `GameWorld.state_checksum()`; a mismatch shows DESYNC on the HUD.
+- **Lobby screen:** a card per player (live `KnightPreview` in their color + helmet, ready
+  tag). YOUR KNIGHT: COLOR / HELM change P1's look and send it to everyone
+  (`Net.update_look`, "look" message). READY UP toggles `roster[i]["ready"]`
+  (`Net.set_ready`, "ready" message); the host can only START when 2+ players are all
+  ready (`Net.can_start`). Returning to the lobby after a match clears ready; a rematch
+  doesn't need it.
+- Online: the pause menu doesn't pause; only the host can restart / rematch / go back to
+  the lobby; anyone leaving ends the match (back to the ONLINE page with a message).
+- Keep the simulation deterministic for this to work: seeded RNG only, no real-time
+  values in `step()`, same results on every machine.
+
 ## Folder layout
 ```
 res://
@@ -357,6 +399,16 @@ Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core
   gun shots and wall bounces. `Rumble.strength` = 0 turns it off.
 - **Kill moment** (`Hud`): a slash in the killer's color across the victim's position
   (real time, through the kill freeze), and the killer's HUD name pops.
+- **Cartoon charm FX** (visual only; backlog of further ideas in `docs/charm_ideas.md`):
+  - Death pop-apart (`fx/body_parts.gd`, from `Player.visual_parts()`): torso, two legs,
+    helmet (pops highest and rolls away), arm and gun fly in the killing blow's direction,
+    bounce, settle and stay for the round. `launch_chance` (25%): instead the whole knight
+    flies off spinning and vanishes with a twinkle.
+  - Comic impact words (`fx/comic_text.gd`): BONK!/POW! on punches that hit, CLANG! on
+    reflects, KABOOM! on explosions, WHACK! on big hits (`FxDirector.big_hit_damage`).
+  - Dizzy stars after big hits (`Player.visual_dizzy`), helmet follow-through spring
+    (`_update_helmet_lag`), gun wobble on pickup (`visual_gun_wobble`), jelly spawn bounce
+    on pickups (`PickupManager._spawn_scale`).
 - **Debris persists** for the whole round (`Debris`): bullet marks, blast scorches,
   shell casings and stone rubble chunks (from explosions and wall hits) bounce, settle on
   floors and stay (`mark_lifetime` / `casing_lifetime` 0 = forever, capped by `max_*`).

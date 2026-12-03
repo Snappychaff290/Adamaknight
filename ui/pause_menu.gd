@@ -38,8 +38,9 @@ func _ready() -> void:
 	box.add_child(_resume)
 	var restart := MenuStyle.button("RESTART MATCH")
 	restart.pressed.connect(GameSession.restart)
+	restart.visible = not Net.is_online() or Net.is_host  # online: only the host restarts
 	box.add_child(restart)
-	var menu := MenuStyle.button("MAIN MENU")
+	var menu := MenuStyle.button("LEAVE MATCH" if Net.is_online() else "MAIN MENU")
 	menu.pressed.connect(GameSession.go_to_menu)
 	box.add_child(menu)
 
@@ -67,7 +68,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func open() -> void:
 	_root.visible = true
-	get_tree().paused = true
+	# Online the game can't pause (everyone else keeps playing); this is just a menu.
+	get_tree().paused = not Net.is_online()
 	_resume.grab_focus()
 
 

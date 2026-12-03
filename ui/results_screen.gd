@@ -65,10 +65,17 @@ func _show(winner_id: int) -> void:
 	_rematch = MenuStyle.button("REMATCH")
 	_rematch.pressed.connect(GameSession.restart)
 	box.add_child(_rematch)
-	var level := MenuStyle.button("CHANGE LEVEL")
+	var level := MenuStyle.button("BACK TO LOBBY" if Net.is_online() else "CHANGE LEVEL")
 	level.pressed.connect(GameSession.go_to_level_select)
 	box.add_child(level)
+	if Net.is_online() and not Net.is_host:
+		_rematch.text = "WAITING FOR HOST"
+		_rematch.disabled = true
+		level.disabled = true
 	var menu := MenuStyle.button("MAIN MENU")
 	menu.pressed.connect(GameSession.go_to_menu)
 	box.add_child(menu)
-	_rematch.grab_focus()
+	if _rematch.disabled:
+		menu.grab_focus()
+	else:
+		_rematch.grab_focus()

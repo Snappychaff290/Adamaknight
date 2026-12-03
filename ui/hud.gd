@@ -100,6 +100,14 @@ func _ready() -> void:
 	_feed.add_theme_constant_override("separation", 0)
 	add_child(_feed)
 	world.player_killed.connect(_on_player_killed)
+	if Net.is_online():
+		var desync := Label.new()
+		desync.add_theme_font_size_override("font_size", 8)
+		desync.add_theme_color_override("font_color", Color(1, 0.35, 0.3))
+		desync.position = Vector2(MARGIN, view.y - 24)
+		add_child(desync)
+		Net.desync_detected.connect(func(frame: int) -> void:
+			desync.text = "DESYNC at frame %d: the games no longer match. Please report this." % frame)
 	world.player_died.connect(_on_player_died_slash)
 
 	_slash = Control.new()
