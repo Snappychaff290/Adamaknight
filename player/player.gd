@@ -147,6 +147,8 @@ var weapon_ids: Array[int] = []
 ## Carried grenades (Throwables ids), thrown first to last. At most MAX_THROWABLES.
 var throwables: Array[int] = []
 var equipped: Equip = Equip.FISTS
+## INTERACT was pressed this tick (set in simulate, used by PickupManager the same tick).
+var interact_pressed: bool = false
 ## Rounds left in each weapon's current clip.
 var weapon_ammo: Array[int] = []
 ## Spare clips left for each weapon.
@@ -289,7 +291,7 @@ const SAVED_FIELDS: Array[StringName] = [
 	&"weapon_ammo", &"weapon_clips", &"weapon_index", &"reload_left", &"charge",
 	&"was_on_floor", &"sliding", &"wall_dir", &"on_wall_air", &"wall_coyote_left",
 	&"wall_jump_lock_left", &"wall_sliding", &"wall_impact_speed", &"wall_bounce_left",
-	&"skidding", &"_floor", &"_wall", &"_wall_normal",
+	&"skidding", &"_floor", &"_wall", &"_wall_normal", &"interact_pressed",
 ]
 
 
@@ -332,6 +334,8 @@ func simulate(input: PlayerInput, world: GameWorld) -> void:
 	if absf(aim.x) > 0.01:
 		facing = 1 if aim.x > 0.0 else -1
 	var can_control: bool = hitstun_left == 0
+	# Read by PickupManager this tick (gun swaps); consumed by a swap.
+	interact_pressed = can_control and input.interact_pressed
 	_update_movement(input, can_control, world)
 	_update_action(input, world, can_control)
 	_corner_correct()
@@ -831,6 +835,13 @@ func _equip(what: Equip) -> void:
 	equipped = what
 	charge = 0
 	shoot_buffer_left = 0
+
+
+## A gun was just put in hand (picked up / swapped): hold it.
+func equip_gun_now() -> void:
+	if not weapon_ids.is_empty():
+		equipped = Equip.GUN
+		charge = 0
 
 
 ## Brings the next DIFFERENT grenade type to the front (the one thrown next), keeping the
@@ -1830,6 +1841,38 @@ static func _padded(tex: Texture2D) -> Texture2D:
 	if joint.x >= 0:
 		_joints[result] = joint
 	return result
+
+
+## Visual only: re-dress this knight in a new color / helmet without rebuilding it (the
+## hub's wardrobe uses this so the change shows instantly).
+func apply_look(new_color: Color, helmet_name: String) -> void:
+	color = new_color
+	if _light != null:
+		_light.color = color.lerp(Color.WHITE, 0.5)
+	if _anims.is_empty():
+		if sprite != null:
+			sprite.texture = _make_body_texture(color)
+		return
+	for anim: String in _anims.keys():
+		var tinted_frames: Array[Texture2D] = []
+		for frame: Texture2D in load_frames(ANIM_DIR.path_join(anim)):
+			tinted_frames.append(tinted(frame, color))
+		_anims[anim] = tinted_frames
+	var frames: Array[Texture2D] = _anims.get(_anim_name, _anims["idle"])
+	sprite.texture = frames[clampi(_anim_frame, 0, frames.size() - 1)]
+	var inside: Array[Texture2D] = load_frames(SHIELD_DIR.path_join("inside"))
+	var outside: Array[Texture2D] = load_frames(SHIELD_DIR.path_join("outside"))
+	if _shield_back != null and not inside.is_empty():
+		_shield_back.texture = tinted(inside[0], color)
+	if _shield_front != null and not outside.is_empty():
+		_shield_front.texture = tinted(outside[0], color)
+	var helmet: Texture2D = helmet_texture(helmet_name)
+	if _helmet != null and helmet != null:
+		_helmet.texture = tinted(helmet, color)
+	if _arm != null:
+		_arm_texture = tinted(arm_texture(), color)
+		for piece: Sprite2D in [_arm_upper, _arm_stretch, _arm_fist]:
+			piece.texture = _arm_texture
 
 
 func _arm_piece() -> Sprite2D:

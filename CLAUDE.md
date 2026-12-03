@@ -136,8 +136,12 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   - **ENERGY** (laser): a shield sends it straight back toward whoever fired it (no
     velocity inheritance).
   - **BEAM** (beam gun): hitscan; a shield throws it back out as a sweep.
-- **Inventory & ammo:** one gun at a time (`Player.MAX_WEAPONS` = 1; pickups are only
-  taken while unarmed, so throw your gun to swap). Stored in parallel arrays
+- **Inventory & ammo:** one gun at a time (`Player.MAX_WEAPONS` = 1). Pickups: grenades
+  are automatic (up to 3); a gun is automatic with empty hands; holding a gun, press
+  **INTERACT** (`PlayerInput.INTERACT`: E / arrows N / d-pad up or down) on a gun to SWAP:
+  yours drops there as a loose pickup keeping its ammo (`PickupManager._swap`;
+  `Player.interact_pressed` is set in simulate and read the same tick). A "SWAP" hint
+  shows over guns you can swap for. The d-pad no longer moves up/down (it's interact). Stored in parallel arrays
   (`weapon_ids`, `weapon_ammo`, `weapon_clips`). A gun has `clips` clips of `clip_size`
   rounds and reloads automatically (`reload_ticks`). When all are spent it is empty. Players
   (re)spawn with `GameWorld.start_weapons` and `start_throwables`. `PickupManager` spawns
@@ -395,10 +399,29 @@ res://
 Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core/layers.gd`).
 
 ## Menus and levels
-- The main scene is `ui/main_menu.tscn`: title page -> **match setup** (Smash-style: 4 slots,
-  each HUMAN with an input device, AI, or OFF, plus an armor color; kills to win) -> level select; plus a
-  controls page. It stores choices in the `GameSession`
-  autoload and calls `GameSession.start_match()`, which loads `levels/arena.tscn`.
+- **The main scene is the HUB** (`levels/hub.tscn` / `hub.gd`): the menu is a level.
+  The player's knight runs around a hall (real GameWorld + Player, camera follow, FX) and
+  stands at a door and presses INTERACT (`DOORS`: name, x, action, color; drawn by
+  `levels/hub_decor.gd`, which shows an "[E]"/"[UP]" prompt over the door you're at):
+  CONTROLS, LOCAL MATCH (match setup), ONLINE, TRAINING, WARDROBE, and a boarded-up
+  "SOON" door for future options. A door opens the old menu pages as an overlay
+  (`ui/main_menu.gd` with `hub_mode = true`: no title page, `open(page)`, "back to main"
+  closes it); while open the hub world pauses (`auto_sample_input = false`). Whatever device you touch drives the hub knight (P1).
+  Coming back from a match (`GameSession.menu_start_page` "levels" / "online") reopens
+  that page. New scripts in the hub are preloaded by path (no class-name dependency).
+- **Wardrobe** (`ui/wardrobe.gd`): big live preview + COLOR / HELM for YOUR knight (P1's
+  look), re-dressing the hub knight live (`Player.apply_look`).
+- **Profile:** `GameSession.load_profile()` / `save_profile()` keep P1's color + helmet in
+  `user://profiles/<steam id>.cfg` (or `local.cfg` without Steam), so your knight follows
+  your Steam account; any change to P1's look (wardrobe, setup, online lobby) saves it.
+- **Options** (pause menu > OPTIONS, saved in `user://settings.cfg`): fullscreen, rumble,
+  volume, plus the controls list. `PauseMenu.hub` = hub flavour (Quit Game instead of
+  Restart / Back to hub).
+- The menu pages (`ui/main_menu.gd`): **match setup** (Smash-style: 4 slots, each HUMAN
+  with an input device, AI, or OFF, plus color + helmet; mode, goal, items) -> level
+  select; controls; items; online. Choices live in `GameSession`;
+  `GameSession.start_match()` loads `levels/arena.tscn`. The old standalone title menu
+  (`ui/main_menu.tscn`) still works but isn't the main scene.
 - `arena.gd` builds whatever `GameSession.current_level()` returns. Levels are `LevelDef`s
   created in `LevelLibrary` (one 640x360 screen each: solids, spawn points, pickup points,
   torches). To add a level, write a `_make_*()` function there and add it to `all()`; the

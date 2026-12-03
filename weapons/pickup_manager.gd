@@ -70,13 +70,37 @@ func tick(players: Array[Player]) -> void:
 			if not p.alive or p.global_position.distance_to(points[i]) > pickup_radius:
 				continue
 			var weapon_id: int = point_weapon[i]
-			var taken: bool = p.give_throwable(throwable_of(weapon_id)) if is_throwable(weapon_id) \
-				else p.give_weapon(weapon_id)
+			var taken: bool = false
+			if is_throwable(weapon_id):
+				taken = p.give_throwable(throwable_of(weapon_id))  # grenades: automatic
+			elif not p.has_gun():
+				taken = p.give_weapon(weapon_id)  # empty hands: automatic
+			elif p.interact_pressed:
+				taken = _swap(p, weapon_id, -1, -1, points[i])  # holding a gun: INTERACT swaps
 			if taken:
 				point_weapon[i] = -1
 				point_timer[i] = respawn_ticks
 				world.weapon_picked_up.emit(p.player_id, points[i], weapon_id)
 				break
+
+
+## `p` swaps the gun in their hand for `weapon_id` (ammo/clips -1 = full): the old gun
+## drops at `at` as a loose pickup that keeps its ammo, free for anyone (after the usual
+## pickup delay). Uses up this tick's interact press. Always succeeds.
+func _swap(p: Player, weapon_id: int, ammo: int, clips: int, at: Vector2) -> bool:
+	var old := Loose.new()
+	old.weapon_id = p.weapon_ids[p.weapon_index]
+	old.ammo = p.weapon_ammo[p.weapon_index]
+	old.clips = p.weapon_clips[p.weapon_index]
+	old.pos = at + Vector2(0, -4)
+	old.vel = Vector2(-p.facing * 60.0, -140.0)  # pops out of the hand, backwards
+	p.remove_current_weapon()
+	p.give_weapon(weapon_id, ammo, clips)
+	p.equip_gun_now()
+	p.interact_pressed = false
+	loose.append(old)
+	world.weapon_picked_up.emit(p.player_id, at, weapon_id)
+	return true
 
 
 ## A random allowed item (seeded RNG): grenade vs gun by throwable_chance when both are
@@ -161,10 +185,16 @@ func _tick_loose(players: Array[Player]) -> void:
 		if l.age < loose_pickup_delay_ticks:
 			continue
 		for p: Player in players:
-			if p.alive and p.global_position.distance_to(l.pos) <= pickup_radius \
-					and p.give_weapon(l.weapon_id, l.ammo, l.clips):
-				world.weapon_picked_up.emit(p.player_id, l.pos, l.weapon_id)
+			if not p.alive or p.global_position.distance_to(l.pos) > pickup_radius:
+				continue
+			if not p.has_gun():
+				if p.give_weapon(l.weapon_id, l.ammo, l.clips):
+					world.weapon_picked_up.emit(p.player_id, l.pos, l.weapon_id)
+					loose.remove_at(i)
+					break
+			elif p.interact_pressed:
 				loose.remove_at(i)
+				_swap(p, l.weapon_id, l.ammo, l.clips, l.pos)
 				break
 
 
@@ -212,6 +242,15 @@ func nearest_available(from: Vector2, want_throwables: bool = false) -> Vector2:
 
 
 # ---------------------------------------------------------------- visuals only
+
+## "SWAP" above a gun on the ground when someone holding a gun is close enough to swap.
+func _draw_swap_hint(at: Vector2) -> void:
+	for p: Player in world.players:
+		if p.alive and p.has_gun() and p.global_position.distance_to(at) <= pickup_radius:
+			var label: String = "SWAP"
+			var w: float = float(PixelText.text_width(label))
+			PixelText.draw_on(self, (at + Vector2(-w * 0.5, -20)).round(), label, Color(1, 1, 1, 0.85))
+			return
 
 func _ready() -> void:
 	material = FxResources.unshaded_material()
@@ -262,6 +301,7 @@ func _draw() -> void:
 			continue
 		var half: float = Weapons.visual_length(point_weapon[i]) * 0.5 * pop.x
 		Weapons.draw_gun(self, point_weapon[i], pos - Vector2(half, 0), Vector2.RIGHT, 1.0, pop)
+		_draw_swap_hint(points[i])
 	for l: Loose in loose:
 		# Blink during the last 2 seconds before vanishing.
 		var left: int = loose_lifetime_ticks - l.age
@@ -269,3 +309,5 @@ func _draw() -> void:
 			continue
 		var spin: Vector2 = Vector2.RIGHT if l.resting else Vector2.RIGHT.rotated(l.age * 0.5)
 		Weapons.draw_gun(self, l.weapon_id, l.pos - spin * Weapons.visual_length(l.weapon_id) * 0.5, spin)
+		if l.age >= loose_pickup_delay_ticks:
+			_draw_swap_hint(l.pos)

@@ -16,6 +16,8 @@ const THROW: int = 32
 const EQUIP_GUN: int = 64
 const EQUIP_THROWABLE: int = 128
 const EQUIP_MASK: int = EQUIP_FISTS | EQUIP_GUN | EQUIP_THROWABLE
+## Interact: swap the gun in hand for one on the ground (doors in the hub).
+const INTERACT: int = 256
 
 ## Movement axes, each in [-1, 1] (+y is down).
 var move: Vector2 = Vector2.ZERO
@@ -42,6 +44,8 @@ var equip_throwable_pressed: bool = false
 var _equip_held: int = 0
 var throw_held: bool = false
 var throw_pressed: bool = false
+var interact_held: bool = false
+var interact_pressed: bool = false
 
 
 func set_buttons(held: int, pressed: int) -> void:
@@ -51,6 +55,7 @@ func set_buttons(held: int, pressed: int) -> void:
 	grab_held = (held & GRAB) != 0
 	_equip_held = held & EQUIP_MASK
 	throw_held = (held & THROW) != 0
+	interact_held = (held & INTERACT) != 0
 	jump_pressed = (pressed & JUMP) != 0
 	shoot_pressed = (pressed & SHOOT) != 0
 	roll_pressed = (pressed & ROLL) != 0
@@ -59,16 +64,18 @@ func set_buttons(held: int, pressed: int) -> void:
 	equip_gun_pressed = (pressed & EQUIP_GUN) != 0
 	equip_throwable_pressed = (pressed & EQUIP_THROWABLE) != 0
 	throw_pressed = (pressed & THROW) != 0
+	interact_pressed = (pressed & INTERACT) != 0
 
 
 func held_mask() -> int:
-	return _mask(jump_held, shoot_held, roll_held, grab_held, throw_held) | _equip_held
+	return _mask(jump_held, shoot_held, roll_held, grab_held, throw_held) | _equip_held \
+		| (INTERACT if interact_held else 0)
 
 
 func pressed_mask() -> int:
 	return _mask(jump_pressed, shoot_pressed, roll_pressed, grab_pressed, throw_pressed) \
 		| (EQUIP_FISTS if equip_fists_pressed else 0) | (EQUIP_GUN if equip_gun_pressed else 0) \
-		| (EQUIP_THROWABLE if equip_throwable_pressed else 0)
+		| (EQUIP_THROWABLE if equip_throwable_pressed else 0) | (INTERACT if interact_pressed else 0)
 
 
 ## Compact form for the network: [move.x, move.y, aim.x, aim.y, pad.x, pad.y, stick, held, pressed].

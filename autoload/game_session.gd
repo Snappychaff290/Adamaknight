@@ -1,9 +1,15 @@
 extends Node
 ## Autoload "GameSession": what the menus chose (player slots, level, match length),
-## scene switching between the menu and a match, and the fullscreen toggle
-## (F11 / Alt+Enter). Holds no simulation state.
+## scene switching between the hub (the "menu") and a match, the player's saved PROFILE
+## (their own knight's look, tied to their Steam account), saved OPTIONS, and the
+## fullscreen toggle (F11 / Alt+Enter). Holds no simulation state.
 
-const MENU_SCENE: String = "res://ui/main_menu.tscn"
+## The hub level is the main menu: you run your knight into doors.
+const MENU_SCENE: String = "res://levels/hub.tscn"
+## Saved profile per account (Steam id, or "local" without Steam) and options.
+const PROFILE_DIR: String = "user://profiles"
+const SETTINGS_PATH: String = "user://settings.cfg"
+const VOLUME_STEPS: int = 4
 const MATCH_SCENE: String = "res://levels/arena.tscn"
 ## Choices offered for "first to N kills" (0 = endless).
 const KILL_GOALS := [3, 5, 10, 0]
@@ -38,6 +44,14 @@ var slot_devices: Array[int] = [InputActions.KEYBOARD_MOUSE, InputActions.FIRST_
 ## Per slot: chosen armor/player color (index into Palette.COLOR_CHOICES).
 var slot_colors: Array[int] = [0, 1, 2, 3]
 
+## Profile: whose knight P1 is. `profile_id` is the Steam id (or "local").
+var profile_id: String = "local"
+var profile_name: String = "Knight"
+## Options (saved): fullscreen, controller rumble, sound volume (0..VOLUME_STEPS).
+var opt_fullscreen: bool = true
+var opt_rumble: bool = true
+var opt_volume: int = VOLUME_STEPS
+
 
 ## Per slot: chosen helmet (folder name in Player.HELMET_DIR; "" = default).
 var slot_helmets: PackedStringArray = ["", "", "", ""]
@@ -51,6 +65,8 @@ func cycle_slot_helmet(slot: int, step: int = 1) -> void:
 	var at: int = maxi(names.find(helmet_for_slot(slot)), 0)
 	slot_helmets[slot] = names[posmod(at + step, names.size())]
 	Palette.set_slot_helmets(slot_helmets)
+	if slot == 0:
+		save_profile()  # P1's look is the player's own knight
 
 
 ## The helmet a slot actually wears (resolves "" to the default / first available).
@@ -65,11 +81,15 @@ func helmet_for_slot(slot: int) -> String:
 func cycle_slot_color(slot: int, step: int = 1) -> void:
 	slot_colors[slot] = posmod(slot_colors[slot] + step, Palette.COLOR_CHOICES.size())
 	Palette.set_slot_colors(slot_colors)
+	if slot == 0:
+		save_profile()
 
 
 func _ready() -> void:
 	for i: int in Weapons.COUNT + Throwables.COUNT:
 		item_enabled.append(true)
+	load_settings()
+	load_profile()
 	Palette.set_slot_colors(slot_colors)
 	Palette.set_slot_helmets(slot_helmets)
 	# No gamepad connected: default P2 to an AI opponent.
@@ -158,8 +178,76 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+# ------------------------------------------------------------------ profile
+
+## Loads this account's knight (color + helmet) into P1. The account is the Steam user
+## when Steam is running (so it follows them), else a local profile.
+func load_profile() -> void:
+	if SteamTransport.available():
+		var steam: Object = Engine.get_singleton("Steam")
+		profile_id = str(steam.call("getSteamID"))
+		profile_name = str(steam.call("getPersonaName"))
+	else:
+		profile_id = "local"
+		profile_name = "Knight"
+	var cfg := ConfigFile.new()
+	if cfg.load(_profile_path()) == OK:
+		slot_colors[0] = posmod(int(cfg.get_value("look", "color", slot_colors[0])), Palette.COLOR_CHOICES.size())
+		slot_helmets[0] = str(cfg.get_value("look", "helmet", slot_helmets[0]))
+	Palette.set_slot_colors(slot_colors)
+	Palette.set_slot_helmets(slot_helmets)
+
+
+func save_profile() -> void:
+	DirAccess.make_dir_recursive_absolute(PROFILE_DIR)
+	var cfg := ConfigFile.new()
+	cfg.set_value("look", "color", slot_colors[0])
+	cfg.set_value("look", "helmet", helmet_for_slot(0))
+	cfg.set_value("account", "name", profile_name)
+	cfg.save(_profile_path())
+
+
+func _profile_path() -> String:
+	return PROFILE_DIR.path_join("%s.cfg" % profile_id.validate_filename())
+
+
+# ------------------------------------------------------------------ options
+
+func load_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) == OK:
+		opt_fullscreen = bool(cfg.get_value("display", "fullscreen", opt_fullscreen))
+		opt_rumble = bool(cfg.get_value("input", "rumble", opt_rumble))
+		opt_volume = clampi(int(cfg.get_value("audio", "volume", opt_volume)), 0, VOLUME_STEPS)
+	apply_settings()
+
+
+func save_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("display", "fullscreen", opt_fullscreen)
+	cfg.set_value("input", "rumble", opt_rumble)
+	cfg.set_value("audio", "volume", opt_volume)
+	cfg.save(SETTINGS_PATH)
+
+
+func apply_settings() -> void:
+	var is_full: bool = DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+	if is_full != opt_fullscreen:
+		_set_fullscreen(opt_fullscreen)
+	Rumble.strength = 1.0 if opt_rumble else 0.0
+	var linear: float = float(opt_volume) / float(VOLUME_STEPS)
+	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(linear, 0.0001)))
+	AudioServer.set_bus_mute(0, opt_volume == 0)
+
+
 func toggle_fullscreen() -> void:
-	if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN:
+	opt_fullscreen = DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_FULLSCREEN
+	_set_fullscreen(opt_fullscreen)
+	save_settings()
+
+
+func _set_fullscreen(full: bool) -> void:
+	if not full:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 		DisplayServer.window_set_size(Vector2i(1280, 720))
 		var screen: Rect2i = DisplayServer.screen_get_usable_rect()
