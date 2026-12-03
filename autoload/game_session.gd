@@ -44,6 +44,52 @@ var slot_devices: Array[int] = [InputActions.KEYBOARD_MOUSE, InputActions.FIRST_
 ## Per slot: chosen armor/player color (index into Palette.COLOR_CHOICES).
 var slot_colors: Array[int] = [0, 1, 2, 3]
 
+## The local PARTY: players on this PC who've joined the hub (slots 0..party_count-1, all
+## HUMAN with their own device). P1 is always in it; guests join by pressing Start on a
+## free controller in the hub. Couch matches start with the party; online lobbies take
+## the whole party along.
+var party_count: int = 1
+
+
+## Adds a guest to the party on `device`. Returns their slot, or -1 when full.
+func join_party(device: int) -> int:
+	if party_count >= MAX_PLAYERS:
+		return -1
+	var slot: int = party_count
+	party_count += 1
+	slot_kinds[slot] = SlotKind.HUMAN
+	slot_devices[slot] = device
+	return slot
+
+
+## Sends all guests home (P1 stays).
+func drop_guests() -> void:
+	for i: int in range(1, party_count):
+		slot_kinds[i] = SlotKind.OFF
+	party_count = 1
+
+
+## True if `device` already drives someone in the party.
+func party_has_device(device: int) -> bool:
+	for i: int in party_count:
+		if slot_devices[i] == device:
+			return true
+	return false
+
+
+## Couch PvP setup starts from the party: its members are HUMAN on their devices, other
+## slots that claimed to be HUMAN turn OFF (AI slots stay).
+func prefill_couch_setup() -> void:
+	for i: int in MAX_PLAYERS:
+		if i < party_count:
+			slot_kinds[i] = SlotKind.HUMAN
+		elif slot_kinds[i] == SlotKind.HUMAN:
+			slot_kinds[i] = SlotKind.OFF
+	# Alone? Fill in an AI opponent so START works straight away.
+	if active_slots().size() < 2 and party_count < MAX_PLAYERS:
+		slot_kinds[party_count] = SlotKind.AI
+
+
 ## Profile: whose knight P1 is. `profile_id` is the Steam id (or "local").
 var profile_id: String = "local"
 var profile_name: String = "Knight"

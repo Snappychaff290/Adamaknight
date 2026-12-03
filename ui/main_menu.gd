@@ -257,6 +257,9 @@ func _build_setup_page() -> Control:
 	_setup_continue = MenuStyle.button("CHOOSE LEVEL", 150.0)
 	_setup_continue.pressed.connect(func() -> void: _show_page(_page_levels))
 	nav.add_child(_setup_continue)
+	var join_online := MenuStyle.button("JOIN ONLINE BY ID", 150.0)
+	join_online.pressed.connect(func() -> void: _show_page(_page_online))
+	nav.add_child(join_online)
 	var back := MenuStyle.button("BACK", 150.0)
 	back.pressed.connect(func() -> void: _show_page(_page_main))
 	nav.add_child(back)
@@ -396,10 +399,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not visible:
 		return
 	if event.is_action_pressed("ui_cancel") and _page_online.visible:
-		if Net.state == Net.State.OFFLINE:
+		if Net.state == Net.State.OFFLINE or hub_mode:
+			# (In the hub, backing out keeps you in the lobby: you just return to the hall.)
 			_show_page(_page_main)
 			get_viewport().set_input_as_handled()
-		return  # in a lobby: use LEAVE LOBBY (B shouldn't drop you out by accident)
+		return  # standalone menu in a lobby: use LEAVE LOBBY (B shouldn't drop you out)
 	if event.is_action_pressed("ui_cancel") and not _page_main.visible:
 		_show_page(_page_setup if (_page_levels.visible or _page_items.visible) else _page_main)
 		get_viewport().set_input_as_handled()

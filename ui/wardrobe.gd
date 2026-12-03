@@ -15,6 +15,8 @@ var _color: Button
 var _helmet: Button
 var _done: Button
 var _who: Label
+## Whose knight: the party slot being dressed (0 = you, your saved profile).
+var slot: int = 0
 
 
 func _ready() -> void:
@@ -47,12 +49,12 @@ func _ready() -> void:
 	column.add_child(MenuStyle.label("Your knight is saved to your profile.", 8, MenuStyle.DIM))
 	_color = MenuStyle.button("", 220.0)
 	_color.pressed.connect(func() -> void:
-		GameSession.cycle_slot_color(0)
+		GameSession.cycle_slot_color(slot)
 		_changed())
 	column.add_child(_color)
 	_helmet = MenuStyle.button("", 220.0)
 	_helmet.pressed.connect(func() -> void:
-		GameSession.cycle_slot_helmet(0)
+		GameSession.cycle_slot_helmet(slot)
 		_changed())
 	column.add_child(_helmet)
 	column.add_child(MenuStyle.label("", 6))
@@ -61,7 +63,8 @@ func _ready() -> void:
 	column.add_child(_done)
 
 
-func open() -> void:
+func open(for_slot: int = 0) -> void:
+	slot = for_slot
 	visible = true
 	_refresh()
 	_color.grab_focus()
@@ -78,11 +81,14 @@ func _changed() -> void:
 
 
 func _refresh() -> void:
-	var choice: int = GameSession.slot_colors[0]
+	var choice: int = GameSession.slot_colors[slot]
 	var col: Color = Palette.COLOR_CHOICES[choice]
-	var helmet: String = GameSession.helmet_for_slot(0)
-	_who.text = "PROFILE:  %s%s" % [GameSession.profile_name,
-		"" if GameSession.profile_id != "local" else "  (not signed in to Steam: saved on this PC)"]
+	var helmet: String = GameSession.helmet_for_slot(slot)
+	if slot == 0:
+		_who.text = "PROFILE:  %s%s" % [GameSession.profile_name,
+			"" if GameSession.profile_id != "local" else "  (not signed in to Steam: saved on this PC)"]
+	else:
+		_who.text = "GUEST P%d  (guests aren't saved)" % (slot + 1)
 	_preview.set_knight(col, helmet, true)
 	_color.text = "COLOR:  %s" % Palette.COLOR_NAMES[choice]
 	for state: String in ["font_color", "font_hover_color", "font_focus_color"]:

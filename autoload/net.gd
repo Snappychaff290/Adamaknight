@@ -25,6 +25,8 @@ signal roster_changed
 ## We're in a lobby (as host or client); `code` is what others type to join.
 signal lobby_ready(code: String)
 signal desync_detected(frame: int)
+## Hub presence: another lobby member's knight state arrived (position, animation...).
+signal presence(peer: int, data: Dictionary)
 
 enum Backend { STEAM, LAN }
 enum State { OFFLINE, CONNECTING, LOBBY, IN_MATCH }
@@ -41,14 +43,20 @@ var state: State = State.OFFLINE
 var is_host: bool = false
 var lobby_code: String = ""
 var last_error: String = ""
-## Lobby players: [{"peer": int, "name": String, "color": int, "helmet": String,
-## "ready": bool}], host first.
+## Lobby PLAYERS (not machines): [{"peer": owner machine, "local": index in that machine's
+## party (-1 for AI), "name", "color", "helmet", "ready": bool, "ai": bool}], host's first.
+## A machine brings its whole local party (couch players); AI players belong to the host,
+## which computes their inputs and sends them like any player's.
 ## During a match, player i of the GameWorld is roster[i].
 var roster: Array[Dictionary] = []
 ## The match settings the host sent (applied before loading the arena).
 var match_settings: Dictionary = {}
-## Index of this machine's player in the match.
+## Index of this machine's (first human) player in the match.
 var local_index: int = 0
+## Every player index this machine produces input for: its party members and (host) AI.
+var _owned: Array[int] = []
+## Owned AI player index -> BotController (host only).
+var _bots: Dictionary = {}
 
 var _transport: NetTransport
 var _host_peer: int = 0
@@ -71,8 +79,8 @@ var _used: Dictionary = {}
 var _snapshots: Dictionary = {}
 ## Earliest frame that was simulated with a wrong prediction (-1 = none).
 var _rollback_to: int = -1
-## Local presses accumulated between produced inputs (so quick taps aren't lost).
-var _pending := PlayerInput.new()
+## Per owned human player index: presses accumulated between produced inputs.
+var _pending: Dictionary = {}
 ## Checksums by frame: our own, and (host) the ones clients sent.
 var _sums_local: Dictionary = {}
 var _sums_remote: Dictionary = {}
@@ -88,6 +96,66 @@ func _process(_delta: float) -> void:
 	# Outside a match the transport is pumped here (in a match: by drive()).
 	if state != State.IN_MATCH:
 		_pump()
+	# Host: launch countdown (like a drop pod timer). Starts the match when it runs out,
+	# or straight away once everyone has readied up.
+	if is_host and state == State.LOBBY and _countdown_end_ms >= 0:
+		if roster.size() < 2:
+			cancel_countdown()
+		elif Time.get_ticks_msec() >= _countdown_end_ms or ready_count() == roster.size():
+			_countdown_end_ms = -1
+			start_match(true)
+
+
+# ------------------------------------------------------------------ launch countdown
+
+## Seconds the host's START gives everyone before the match starts.
+const LAUNCH_SECONDS: int = 20
+## Local clock time (ms) when the countdown ends; -1 = no countdown.
+var _countdown_end_ms: int = -1
+
+
+## Host: start (or restart) the launch countdown for everyone in the lobby.
+func start_countdown() -> void:
+	if not is_host or state != State.LOBBY or roster.size() < 2:
+		return
+	_countdown_end_ms = Time.get_ticks_msec() + LAUNCH_SECONDS * 1000
+	_broadcast({"t": "cd", "s": LAUNCH_SECONDS})
+	roster_changed.emit()
+
+
+func cancel_countdown() -> void:
+	if not is_host:
+		return
+	_countdown_end_ms = -1
+	_broadcast({"t": "cd", "s": -1})
+	roster_changed.emit()
+
+
+## Seconds left on the launch countdown, or -1.0 if none is running.
+func countdown_left() -> float:
+	if _countdown_end_ms < 0 or state != State.LOBBY:
+		return -1.0
+	return maxf(float(_countdown_end_ms - Time.get_ticks_msec()) / 1000.0, 0.0)
+
+
+# ------------------------------------------------------------------ hub presence
+
+## Shares this machine's hub knights (position, animation state; "k" = one entry per party
+## member) with the lobby. Clients send to the host, which relays to everyone else. Not
+## simulation: just puppets.
+func send_presence(data: Dictionary) -> void:
+	if state != State.LOBBY or _transport == null:
+		return
+	data["t"] = "pres"
+	data["p"] = _transport.my_id()
+	if is_host:
+		_broadcast(data)
+	else:
+		_send(_host_peer, data)
+
+
+func my_peer() -> int:
+	return _transport.my_id() if _transport != null else 0
 
 
 func is_online() -> bool:
@@ -122,6 +190,7 @@ func join_lobby(code: String) -> void:
 
 
 func leave() -> void:
+	_countdown_end_ms = -1
 	if _transport != null:
 		if is_host:
 			_broadcast({"t": "closed"})
@@ -138,35 +207,79 @@ func leave() -> void:
 	roster_changed.emit()
 
 
-## This machine's character changed (color / helmet from P1's setup): tell everyone.
-func update_look() -> void:
-	if state != State.LOBBY:
+## This machine's party changed (someone joined / left / changed their look): tell everyone.
+func update_party() -> void:
+	if state != State.LOBBY or _transport == null:
 		return
-	var look: Dictionary = _local_look()
 	if is_host:
-		roster[0]["color"] = look["color"]
-		roster[0]["helmet"] = look["helmet"]
+		_set_party_entries(_transport.my_id(), _party_payload())
 		_share_roster()
 	else:
-		look["t"] = "look"
-		_send(_host_peer, look)
+		_send(_host_peer, {"t": "party", "party": _party_payload()})
 
 
-## Ready up / un-ready this machine's player.
+## Kept for older callers: a look change is a party change.
+func update_look() -> void:
+	update_party()
+
+
+## Ready up / un-ready this machine's players.
 func set_ready(now_ready: bool) -> void:
 	if state != State.LOBBY:
 		return
 	if is_host:
-		roster[0]["ready"] = now_ready
+		_set_ready_of(_transport.my_id(), now_ready)
 		_share_roster()
 	else:
 		_send(_host_peer, {"t": "ready", "r": now_ready})
+
+
+## Host: add an AI player (owned by the host) / remove the last one.
+func add_ai() -> void:
+	if not is_host or state != State.LOBBY or roster.size() >= GameSession.MAX_PLAYERS:
+		return
+	var used: Array[int] = []
+	for r: Dictionary in roster:
+		used.append(int(r["color"]))
+	var color: int = 0
+	while used.has(color) and color < Palette.COLOR_CHOICES.size() - 1:
+		color += 1
+	roster.append({"peer": _transport.my_id(), "local": -1, "ai": true, "ready": true,
+		"name": "AI %d" % (ai_count() + 1), "color": color, "helmet": ""})
+	_share_roster()
+
+
+func remove_ai() -> void:
+	if not is_host or state != State.LOBBY:
+		return
+	for i: int in range(roster.size() - 1, -1, -1):
+		if bool(roster[i].get("ai", false)):
+			roster.remove_at(i)
+			_share_roster()
+			return
+
+
+## In a match: the input device of player `index` if this machine controls them as a
+## human, else -1.
+func local_device_of(index: int) -> int:
+	if not _owned.has(index) or _bots.has(index):
+		return -1
+	return GameSession.slot_devices[clampi(int(roster[index].get("local", 0)), 0, GameSession.MAX_PLAYERS - 1)]
+
+
+func ai_count() -> int:
+	var n: int = 0
+	for r: Dictionary in roster:
+		if bool(r.get("ai", false)):
+			n += 1
+	return n
 
 
 func is_ready(index: int) -> bool:
 	return index >= 0 and index < roster.size() and bool(roster[index].get("ready", false))
 
 
+## This machine's first player in the roster (-1 if none).
 func my_index() -> int:
 	return _index_of(_transport.my_id()) if _transport != null else -1
 
@@ -180,8 +293,10 @@ func ready_count() -> int:
 
 
 ## The host can start once there are 2+ players and everyone is ready.
+## The host can start (the launch countdown) once there are 2+ players. Readying up is
+## optional: when everyone is ready the countdown is skipped.
 func can_start() -> bool:
-	return is_host and state == State.LOBBY and roster.size() >= 2 and ready_count() == roster.size()
+	return is_host and state == State.LOBBY and roster.size() >= 2
 
 
 ## Host: send the roster to everyone and refresh our own menu.
@@ -191,9 +306,13 @@ func _share_roster() -> void:
 
 
 ## Host: start a match for everyone in the lobby with the current setup choices.
-func start_match() -> void:
-	if not can_start():
+func start_match(force: bool = false) -> void:
+	if not can_start() and not force:
 		return
+	if not force and _countdown_end_ms < 0:
+		start_countdown()  # START begins the countdown; it calls back here when done
+		return
+	_countdown_end_ms = -1
 	var settings: Dictionary = {
 		"t": "start",
 		"seed": randi(),
@@ -227,6 +346,7 @@ func back_to_lobby() -> void:
 
 func _enter_lobby_screen() -> void:
 	state = State.LOBBY
+	_countdown_end_ms = -1
 	for r: Dictionary in roster:
 		r["ready"] = false  # back in the lobby: everyone readies up again
 	GameSession.menu_start_page = "online"
@@ -237,6 +357,41 @@ func _local_look() -> Dictionary:
 	return {"color": GameSession.slot_colors[0], "helmet": GameSession.helmet_for_slot(0)}
 
 
+## This machine's party as sent over the network: [{name, color, helmet}] per member.
+func _party_payload() -> Array:
+	var out: Array = []
+	var base: String = _transport.display_name(_transport.my_id()) if _transport != null else "Player"
+	for i: int in GameSession.party_count:
+		out.append({"name": base if i == 0 else "%s +%d" % [base, i],
+			"color": GameSession.slot_colors[i], "helmet": GameSession.helmet_for_slot(i)})
+	return out
+
+
+## Host: replace `peer`'s human entries with its party (keeps its ready state and the
+## position of its first entry; AI entries are untouched).
+func _set_party_entries(peer: int, party: Array) -> void:
+	var at: int = roster.size()
+	var was_ready: bool = false
+	for i: int in range(roster.size() - 1, -1, -1):
+		var r: Dictionary = roster[i]
+		if int(r["peer"]) == peer and not bool(r.get("ai", false)):
+			at = i
+			was_ready = was_ready or bool(r.get("ready", false))
+			roster.remove_at(i)
+	at = mini(at, roster.size())
+	for k: int in party.size():
+		var m: Dictionary = party[k]
+		roster.insert(at + k, {"peer": peer, "local": k, "ai": false, "ready": was_ready,
+			"name": str(m.get("name", "Player")), "color": int(m.get("color", 0)),
+			"helmet": str(m.get("helmet", ""))})
+
+
+func _set_ready_of(peer: int, now_ready: bool) -> void:
+	for r: Dictionary in roster:
+		if int(r["peer"]) == peer and not bool(r.get("ai", false)):
+			r["ready"] = now_ready
+
+
 func _pump() -> void:
 	if _transport == null:
 		return
@@ -245,20 +400,14 @@ func _pump() -> void:
 			"hosted":
 				lobby_code = ev["code"]
 				state = State.LOBBY
-				var me: Dictionary = _local_look()
-				me["peer"] = _transport.my_id()
-				me["name"] = _transport.display_name(_transport.my_id())
-				me["ready"] = false
-				roster = [me]
+				roster.clear()
+				_set_party_entries(_transport.my_id(), _party_payload())
 				_set_status("Lobby open. Share the id: %s" % lobby_code)
 				lobby_ready.emit(lobby_code)
 				roster_changed.emit()
 			"joined":
 				_host_peer = ev["host"]
-				var hello: Dictionary = _local_look()
-				hello["t"] = "hello"
-				hello["name"] = _transport.display_name(_transport.my_id())
-				_send(_host_peer, hello)
+				_send(_host_peer, {"t": "hello", "party": _party_payload()})
 				_set_status("Connected. Waiting for the host...")
 			"message":
 				var msg: Variant = bytes_to_var(ev["data"])
@@ -282,27 +431,27 @@ func _on_message(from: int, msg: Dictionary) -> void:
 			for r: Dictionary in roster:
 				if int(r["peer"]) == from:
 					return
-			if roster.size() >= GameSession.MAX_PLAYERS:
+			var party: Array = msg.get("party", [])
+			if roster.size() + party.size() > GameSession.MAX_PLAYERS:
 				_send(from, {"t": "full"})
 				return
-			roster.append({"peer": from, "name": str(msg.get("name", "Player")),
-				"color": int(msg.get("color", roster.size())), "helmet": str(msg.get("helmet", "")),
-				"ready": false})
-			_broadcast({"t": "roster", "roster": roster})
-			roster_changed.emit()
-		"look":
-			if is_host:
-				var who: int = _index_of(from)
-				if who >= 0:
-					roster[who]["color"] = int(msg.get("color", 0))
-					roster[who]["helmet"] = str(msg.get("helmet", ""))
-					_share_roster()
+			_set_party_entries(from, party)
+			_share_roster()
+		"party":
+			if is_host and _index_of(from) >= 0:
+				var party: Array = msg.get("party", [])
+				var others: int = 0
+				for r: Dictionary in roster:
+					if int(r["peer"]) != from or bool(r.get("ai", false)):
+						others += 1
+				if others + party.size() > GameSession.MAX_PLAYERS:
+					party = party.slice(0, GameSession.MAX_PLAYERS - others)  # lobby full
+				_set_party_entries(from, party)
+				_share_roster()
 		"ready":
 			if is_host:
-				var who: int = _index_of(from)
-				if who >= 0:
-					roster[who]["ready"] = bool(msg.get("r", false))
-					_share_roster()
+				_set_ready_of(from, bool(msg.get("r", false)))
+				_share_roster()
 		"bye":
 			_on_peer_left(from)
 		# --- lobby (client side)
@@ -332,9 +481,8 @@ func _on_message(from: int, msg: Dictionary) -> void:
 			if is_host:
 				# Relay to the other clients (not back to the sender).
 				var data: PackedByteArray = var_to_bytes(msg)
-				for r: Dictionary in roster:
-					var peer: int = int(r["peer"])
-					if peer != from and peer != _transport.my_id():
+				for peer: int in _remote_peers():
+					if peer != from:
 						_transport.send(peer, data)
 			_receive_input(who, int(msg["f"]), msg["i"])
 		"ping":
@@ -354,6 +502,21 @@ func _on_message(from: int, msg: Dictionary) -> void:
 				_compare_sums()
 		"desync":
 			desync_detected.emit(int(msg["f"]))
+		"cd":
+			var secs: int = int(msg.get("s", -1))
+			_countdown_end_ms = -1 if secs < 0 else Time.get_ticks_msec() + secs * 1000
+			roster_changed.emit()
+		"pres":
+			if state != State.LOBBY:
+				return
+			var who: int = int(msg.get("p", from))
+			if is_host and from != _transport.my_id():
+				# Relay to the other clients.
+				var data: PackedByteArray = var_to_bytes(msg)
+				for peer: int in _remote_peers():
+					if peer != from:
+						_transport.send(peer, data)
+			presence.emit(who, msg)
 
 
 func _on_peer_left(peer: int) -> void:
@@ -366,7 +529,9 @@ func _on_peer_left(peer: int) -> void:
 	if state == State.IN_MATCH:
 		_fail("%s left the match." % str(roster[index]["name"]))
 		return
-	roster.remove_at(index)
+	for i: int in range(roster.size() - 1, -1, -1):
+		if int(roster[i]["peer"]) == peer:
+			roster.remove_at(i)
 	_broadcast({"t": "roster", "roster": roster})
 	roster_changed.emit()
 
@@ -401,18 +566,38 @@ func _broadcast(msg: Dictionary) -> void:
 	if _transport == null:
 		return
 	var data: PackedByteArray = var_to_bytes(msg)
-	var me: int = _transport.my_id()
+	for peer: int in _remote_peers():
+		_transport.send(peer, data)
+
+
+## Every other machine in the lobby, once each (a machine may own several players).
+func _remote_peers() -> Array[int]:
+	var out: Array[int] = []
+	var me: int = _transport.my_id() if _transport != null else 0
 	for r: Dictionary in roster:
-		if int(r["peer"]) != me:
-			_transport.send(int(r["peer"]), data)
+		var peer: int = int(r["peer"])
+		if peer != me and not out.has(peer):
+			out.append(peer)
+	return out
 
 
 # ------------------------------------------------------------------ match
 
 func _begin_match(settings: Dictionary) -> void:
+	_countdown_end_ms = -1
 	match_settings = settings
 	roster.assign(settings["roster"])
-	local_index = maxi(_index_of(_transport.my_id()), 0)
+	_owned.clear()
+	_bots.clear()
+	local_index = -1
+	for i: int in roster.size():
+		if int(roster[i]["peer"]) == _transport.my_id():
+			_owned.append(i)
+			if bool(roster[i].get("ai", false)):
+				_bots[i] = BotController.new(int(settings["seed"]) + i)
+			elif local_index < 0:
+				local_index = i
+	local_index = maxi(local_index, 0)
 	GameSession.level_index = int(settings["level"])
 	GameSession.mode = int(settings["mode"])
 	GameSession.kills_to_win = int(settings["kills"])
@@ -427,7 +612,7 @@ func _begin_match(settings: Dictionary) -> void:
 	_sums_local.clear()
 	_sums_remote.clear()
 	_next_sum = CHECKSUM_EVERY
-	_pending = PlayerInput.new()
+	_pending.clear()
 	_inputs.clear()
 	_confirmed.clear()
 	for i: int in roster.size():
@@ -472,7 +657,7 @@ func drive(world: GameWorld) -> void:
 		return
 	if world.hitstop_ticks == 0:
 		world._pace_accum = minf(world._pace_accum - 1.0, 1.0)
-	_produce_local_input()
+	_produce_local_input(world)
 	_do_rollback(world)
 	_simulate(world, _frame)
 	_frame += 1
@@ -480,35 +665,49 @@ func drive(world: GameWorld) -> void:
 	_prune(slowest)
 
 
-## Every physics frame: sample this machine's player and keep its presses until used.
+## Every physics frame: sample this machine's human players (each on their own device)
+## and keep their presses until used.
 func _sample_local(world: GameWorld) -> void:
-	var me: Player = world.get_player(local_index)
-	if me == null:
-		return
-	var sampled: PlayerInput = world.sampler.sample(GameSession.slot_devices[0], me.global_position, world)
-	sampled.merge_presses_from(_pending)
-	_pending = sampled
+	for i: int in _owned:
+		if _bots.has(i):
+			continue
+		var p: Player = world.get_player(i)
+		if p == null:
+			continue
+		var device: int = GameSession.slot_devices[clampi(int(roster[i].get("local", 0)), 0, GameSession.MAX_PLAYERS - 1)]
+		var sampled: PlayerInput = world.sampler.sample(device, p.global_position, world)
+		if _pending.has(i):
+			sampled.merge_presses_from(_pending[i])
+		_pending[i] = sampled
 
 
-## Our input for frame _frame + INPUT_DELAY: store it and send it to everyone.
-func _produce_local_input() -> void:
+## Our players' input for frame _frame + INPUT_DELAY: store it and send it to everyone.
+## AI players (host) think now, from the current (maybe predicted) state; that's fine,
+## since their input is then sent around like anyone's, so everyone uses the same one.
+func _produce_local_input(world: GameWorld) -> void:
 	var f: int = _frame + INPUT_DELAY
-	if f <= _confirmed[local_index]:
-		return
-	var data: Array = _pending.to_array()
-	_pending.clear_presses()
-	_inputs[local_index][f] = data
-	_confirmed[local_index] = f
-	var msg: Dictionary = {"t": "in", "p": local_index, "f": f, "i": data}
-	if is_host:
-		_broadcast(msg)
-	else:
-		_send(_host_peer, msg)
+	for i: int in _owned:
+		if f <= _confirmed[i]:
+			continue
+		var data: Array
+		if _bots.has(i):
+			data = (_bots[i] as BotController).think(world, world.get_player(i)).to_array()
+		else:
+			var pending: PlayerInput = _pending.get(i, PlayerInput.new())
+			data = pending.to_array()
+			pending.clear_presses()
+		_inputs[i][f] = data
+		_confirmed[i] = f
+		var msg: Dictionary = {"t": "in", "p": i, "f": f, "i": data}
+		if is_host:
+			_broadcast(msg)
+		else:
+			_send(_host_peer, msg)
 
 
 ## A remote player's real input for frame f arrived.
 func _receive_input(who: int, f: int, data: Array) -> void:
-	if who < 0 or who >= _inputs.size() or who == local_index or f <= _confirmed[who]:
+	if who < 0 or who >= _inputs.size() or _owned.has(who) or f <= _confirmed[who]:
 		return
 	_inputs[who][f] = data
 	_confirmed[who] = f
@@ -565,7 +764,7 @@ func _input_for(i: int, f: int) -> Array:
 func _slowest_remote() -> int:
 	var slowest: int = 1 << 30
 	for i: int in _confirmed.size():
-		if i != local_index:
+		if not _owned.has(i):
 			slowest = mini(slowest, _confirmed[i])
 	return slowest if slowest != 1 << 30 else _frame
 

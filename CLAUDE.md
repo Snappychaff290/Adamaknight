@@ -341,6 +341,13 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   fails with "Error 127: The specified procedure could not be found". Fix: copy
   `addons/godotsteam/win64/steam_api64.dll` over the one in the Godot install folder (keep a
   backup), or use the standalone Godot from godotengine.org. Exported games are unaffected.
+- **Online rosters are per PLAYER:** each machine brings its whole party (entries
+  `{peer, local, ...}`; `Net._party_payload`, "hello"/"party" messages, `update_party()` on
+  any party/look change), and the host can ADD / REMOVE AI (`{ai: true, local: -1}`, owned
+  by the host). In a match a machine OWNS its players (`Net._owned`): it samples each human
+  on their device (`local_device_of`) and, on the host, runs a `BotController` per AI and
+  sends the AI's input like a player's (so rollback stays deterministic). Messages go to
+  each other machine once (`_remote_peers`).
 - Autoload `Net` (`autoload/net.gd`): lobby roster (host first), host's match settings
   ("start" message: seed, level, mode, goal, items), and **rollback netcode**:
   - Each machine paces the world like offline play and samples only its own player (P1's
@@ -368,8 +375,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
 - **Lobby screen:** a card per player (live `KnightPreview` in their color + helmet, ready
   tag). YOUR KNIGHT: COLOR / HELM change P1's look and send it to everyone
   (`Net.update_look`, "look" message). READY UP toggles `roster[i]["ready"]`
-  (`Net.set_ready`, "ready" message); the host can only START when 2+ players are all
-  ready (`Net.can_start`). Returning to the lobby after a match clears ready; a rematch
+  (`Net.set_ready`, "ready" message); the host's START (2+ players, `Net.can_start`) starts the
+  20 s launch countdown; everyone being ready skips the rest of it. Returning to the lobby after a match clears ready; a rematch
   doesn't need it.
 - Online: the pause menu doesn't pause; only the host can restart / rematch / go back to
   the lobby; anyone leaving ends the match (back to the ONLINE page with a message).
@@ -402,13 +409,30 @@ Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core
 - **The main scene is the HUB** (`levels/hub.tscn` / `hub.gd`): the menu is a level.
   The player's knight runs around a hall (real GameWorld + Player, camera follow, FX) and
   stands at a door and presses INTERACT (`DOORS`: name, x, action, color; drawn by
-  `levels/hub_decor.gd`, which shows an "[E]"/"[UP]" prompt over the door you're at):
-  CONTROLS, LOCAL MATCH (match setup), ONLINE, TRAINING, WARDROBE, and a boarded-up
-  "SOON" door for future options. A door opens the old menu pages as an overlay
+  `levels/hub_decor.gd`, which shows a keycap / d-pad icon prompt over the door you're at):
+  CONTROLS, the LOBBY lever, PVP, TRAINING, WARDROBE, and a boarded-up "SOON" door for
+  future options. **PVP** = a couch match (match setup prefilled with the local party,
+  `GameSession.prefill_couch_setup`; alone you get an AI opponent) when the lever is OFF,
+  or the online lobby screen when it's ON. Match setup also has JOIN ONLINE BY ID.
+- **Local party:** pressing Start on a controller nobody in the party uses JOINS that
+  person (`GameSession.join_party`, `party_count`; slots 0..party_count-1 are HUMAN on their
+  devices) with their own knight in the hub; any party member can use doors with their
+  interact button; the wardrobe dresses whoever opened it (guests aren't saved). Pause >
+  DROP GUEST PLAYERS removes them. With 2+ in the party, P1 no longer auto-switches device. A door opens the old menu pages as an overlay
   (`ui/main_menu.gd` with `hub_mode = true`: no title page, `open(page)`, "back to main"
   closes it); while open the hub world pauses (`auto_sample_input = false`). Whatever device you touch drives the hub knight (P1).
   Coming back from a match (`GameSession.menu_start_page` "levels" / "online") reopens
   that page. New scripts in the hub are preloaded by path (no class-name dependency).
+- **Online hub:** the LOBBY lever (`_toggle_lobby`) opens/closes a public Steam lobby.
+  Members (joined via PVP door > JOIN) run around each other's hubs: every machine
+  runs its own hub and shares its knight ~20x/s (`Net.send_presence`, "pres" messages,
+  host relays); others are shown as puppet `Player`s added to the stage but NOT to the
+  world (never simulated), with name tags. Looks sync via the roster (wardrobe works for
+  everyone). The host's START (PVP door > lobby screen) begins a `Net.LAUNCH_SECONDS`
+  (20 s) launch countdown shown at the top for everyone ("cd" messages); the match starts
+  when it runs out or as soon as everyone has readied up (`Net._process`). Cancelable.
+  The lobby screen's "BACK TO HUB (STAY IN LOBBY)" / Esc returns to the hall without
+  leaving. Door prompts are icons: a keycap ("E"/"N") or a d-pad with UP lit.
 - **Wardrobe** (`ui/wardrobe.gd`): big live preview + COLOR / HELM for YOUR knight (P1's
   look), re-dressing the hub knight live (`Player.apply_look`).
 - **Profile:** `GameSession.load_profile()` / `save_profile()` keep P1's color + helmet in

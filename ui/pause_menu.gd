@@ -23,6 +23,7 @@ var _rumble: Button
 var _volume: Button
 var _options_back: Button
 var _controls_back: Button
+var _drop_guests: Button
 
 
 func _ready() -> void:
@@ -53,6 +54,11 @@ func _ready() -> void:
 		restart.visible = not Net.is_online() or Net.is_host  # online: only the host restarts
 	_add(_main, "OPTIONS", func() -> void: _show(_options))
 	if hub:
+		_drop_guests = _add(_main, "DROP GUEST PLAYERS", func() -> void:
+			GameSession.drop_guests()
+			Net.update_party()
+			close()
+			get_tree().reload_current_scene())
 		_add(_main, "QUIT GAME", GameSession.quit_game)
 	else:
 		_add(_main, "LEAVE MATCH" if Net.is_online() else "BACK TO HUB", GameSession.go_to_menu)
@@ -176,6 +182,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func open() -> void:
 	_root.visible = true
+	if _drop_guests != null:
+		_drop_guests.visible = GameSession.party_count > 1
 	_show(_main)
 	# Online the game can't pause (everyone else keeps playing); this is just a menu.
 	get_tree().paused = not Net.is_online()
