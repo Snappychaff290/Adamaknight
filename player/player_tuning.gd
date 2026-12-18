@@ -220,8 +220,9 @@ extends Resource
 @export_range(0.0, 1.0) var roll_slowmo_resistance: float = 0.5
 ## Holding roll in mid-air keeps flipping loop after loop (no recovery between loops).
 @export var roll_hold_chain: bool = true
-## Rolls (flips) available in the air before touching ground again.
-@export var air_rolls: int = 1
+## Rolls (flips) available in the air before touching ground again; -1 = unlimited (roll,
+## stop, roll again as often as you like mid-air; roll_cooldown_ticks still applies).
+@export var air_rolls: int = -1
 
 @export_group("Back shield")
 ## The shield on the player's back only works DURING a dodge roll (roll_shield_from/to).

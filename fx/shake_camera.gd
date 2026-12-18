@@ -32,8 +32,16 @@ extends Camera2D
 var trauma: float = 0.0
 ## When set, the camera follows the living players of this world inside `bounds`.
 var follow_world: GameWorld
+## Player ids the camera keeps in view (empty = everyone). Set to this machine's humans:
+## AI and online players don't need screen space (off-screen ones get HUD edge arrows).
+var follow_ids: Array[int] = []
 var bounds: Rect2 = Rect2(0, 0, 640, 360)
 var _base_zoom: float = 1.0
+## Smooth (sub-pixel) camera focus while following. The Camera2D itself sits on whole
+## art pixels (so the pixel grid never wobbles); `subpixel()` is the leftover fraction,
+## which PixelView applies as a smooth screen-space shift.
+var _focus: Vector2 = Vector2.ZERO
+var _focus_ready: bool = false
 
 ## The 640x360 layout the zoom is relative to.
 const BASE_VIEW: Vector2 = Vector2(640, 360)
@@ -41,6 +49,12 @@ var _kick: Vector2 = Vector2.ZERO
 var _kick_velocity: Vector2 = Vector2.ZERO
 var _zoom_punch: float = 0.0
 var _rng := RandomNumberGenerator.new()
+
+
+## Sub-pixel part of the camera position (art pixels): where the smooth focus is
+## relative to the whole-pixel Camera2D position.
+func subpixel() -> Vector2:
+	return (_focus - position) if _focus_ready else Vector2.ZERO
 
 
 ## Current zoom (follow zoom x zoom punch): < 1 shows more of the level.
@@ -86,10 +100,15 @@ func _process(delta: float) -> void:
 ## Center on the players (their drawn positions), zoom out just enough to keep them all
 ## in view, and never show outside the level bounds.
 func _follow(dt: float) -> void:
+	if not _focus_ready:
+		_focus = position
+		_focus_ready = true
 	var lo := Vector2(INF, INF)
 	var hi := Vector2(-INF, -INF)
 	for p: Player in follow_world.players:
 		if not p.alive or p.sprite == null:
+			continue
+		if not follow_ids.is_empty() and not follow_ids.has(p.player_id):
 			continue
 		var at: Vector2 = p.sprite.global_position
 		lo = lo.min(at)
@@ -102,10 +121,11 @@ func _follow(dt: float) -> void:
 		var whole_level: float = minf(view.x / bounds.size.x, view.y / bounds.size.y)
 		var target_zoom: float = clampf(fit, maxf(min_zoom, whole_level), 1.0)
 		_base_zoom = lerpf(_base_zoom, target_zoom, 1.0 - exp(-zoom_speed * dt))
-		position = position.lerp((lo + hi) * 0.5, 1.0 - exp(-follow_speed * dt))
+		_focus = _focus.lerp((lo + hi) * 0.5, 1.0 - exp(-follow_speed * dt))
 	# Clamp so the view stays inside the level.
 	var half: Vector2 = view / (2.0 * _base_zoom)
 	var min_pos: Vector2 = bounds.position + half
 	var max_pos: Vector2 = bounds.end - half
-	position.x = bounds.get_center().x if min_pos.x > max_pos.x else clampf(position.x, min_pos.x, max_pos.x)
-	position.y = bounds.get_center().y if min_pos.y > max_pos.y else clampf(position.y, min_pos.y, max_pos.y)
+	_focus.x = bounds.get_center().x if min_pos.x > max_pos.x else clampf(_focus.x, min_pos.x, max_pos.x)
+	_focus.y = bounds.get_center().y if min_pos.y > max_pos.y else clampf(_focus.y, min_pos.y, max_pos.y)
+	position = _focus.round()  # whole art pixels; the fraction is applied by PixelView

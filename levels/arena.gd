@@ -93,10 +93,19 @@ func _ready() -> void:
 	camera.bounds = Rect2(Vector2.ZERO, level_def.size)
 	if level_def.size.x > ARENA_SIZE.x or level_def.size.y > ARENA_SIZE.y:
 		camera.follow_world = world  # wide level: follow the players
-		var sum := Vector2.ZERO
+		# ...but only the ones played on THIS machine (not AI, not online opponents).
 		for p: Player in world.players:
-			sum += p.global_position
-		camera.position = sum / maxf(world.players.size(), 1.0)
+			var human_here: bool = Net.local_device_of(p.player_id) >= 0 if online \
+				else not world.is_bot(p.player_id)
+			if human_here:
+				camera.follow_ids.append(p.player_id)
+		var sum := Vector2.ZERO
+		var count: int = 0
+		for p: Player in world.players:
+			if camera.follow_ids.is_empty() or camera.follow_ids.has(p.player_id):
+				sum += p.global_position
+				count += 1
+		camera.position = sum / maxf(count, 1.0)
 	stage.add_child(camera)
 	view.camera = camera
 	camera.make_current()

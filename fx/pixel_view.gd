@@ -18,6 +18,23 @@ var viewport: SubViewport
 var camera: ShakeCamera
 
 
+## "Sharp bilinear" upscaling: every art pixel stays a crisp block, but its edges are
+## blended over one screen pixel, so non-whole zoom factors and sub-pixel scrolling don't
+## make pixel edges snap back and forth (shimmer) from frame to frame.
+const SMOOTH_PIXELS_SHADER: String = """
+shader_type canvas_item;
+void fragment() {
+	vec2 tex_size = 1.0 / TEXTURE_PIXEL_SIZE;
+	vec2 px = UV * tex_size;
+	vec2 cell = floor(px + 0.5);
+	vec2 frac_part = px - cell;
+	vec2 texels_per_screen_px = max(fwidth(px), vec2(1e-4));
+	frac_part = clamp(frac_part / texels_per_screen_px, -0.5, 0.5);
+	COLOR = texture(TEXTURE, (cell + frac_part) / tex_size);
+}
+"""
+
+
 func _init() -> void:
 	stretch = false
 	viewport = SubViewport.new()
@@ -28,7 +45,13 @@ func _init() -> void:
 	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	add_child(viewport)
 	size = BASE
-	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	# Linear filtering + the sharp-bilinear shader (see above).
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	var shader := Shader.new()
+	shader.code = SMOOTH_PIXELS_SHADER
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	material = mat
 
 
 ## The render target only grows/shrinks in steps of this many pixels (reallocating it
@@ -54,7 +77,10 @@ func _process(_delta: float) -> void:
 	# what keeps zooming from jittering.
 	var s: float = BASE.x / visible_w
 	scale = Vector2(s, s)
-	position = (BASE - Vector2(viewport.size) * s) * 0.5
+	# Centered, then shifted by the camera's sub-pixel fraction (smooth scrolling while the
+	# camera itself stays on whole art pixels).
+	var sub: Vector2 = camera.subpixel() if camera != null else Vector2.ZERO
+	position = (BASE - Vector2(viewport.size) * s) * 0.5 - sub * s
 
 
 ## Converts a position in the viewport's canvas (e.g. get_global_transform_with_canvas)

@@ -27,11 +27,25 @@ var _timers: Dictionary = {}
 var _lights: Dictionary = {}
 
 
-## Does the surface under `pos` throw sparks? (Material lookup goes here later.)
+## Materials that throw sparks when slid on (the rest only kick up dust).
+const SPARK_MATERIALS: PackedStringArray = ["stone", "metal"]
+
+
+## Is there ground under `pos`, and does its material throw sparks?
 func surface_sparks(pos: Vector2) -> bool:
+	return SPARK_MATERIALS.has(surface_material(pos))
+
+
+## Material of the ground under `pos` ("" = none), from the level's LevelGeometry.
+func surface_material(pos: Vector2) -> String:
 	var space: PhysicsDirectSpaceState2D = get_world_2d().direct_space_state
 	var hit: Dictionary = space.intersect_ray(PhysicsRayQueryParameters2D.create(pos + Vector2(0, -2), pos + Vector2(0, 4), Layers.WORLD))
-	return not hit.is_empty()
+	if hit.is_empty():
+		return ""
+	var level: Node = get_tree().get_first_node_in_group(&"level_geometry")
+	if level == null:
+		return "stone"
+	return str(level.call("material_at", (hit["position"] as Vector2) + Vector2(0, 1)))
 
 
 func _process(delta: float) -> void:
@@ -42,11 +56,12 @@ func _process(delta: float) -> void:
 		var light: PointLight2D = _light_for(p.player_id)
 		var dir: float = p.slide_direction()
 		var contact: Vector2 = p.feet_position() + Vector2(-dir * 6.0, -1.0)
-		var sliding_now: bool = p.is_sledding() and surface_sparks(contact)
+		var sliding_now: bool = p.is_sledding() and surface_material(contact) != ""
+		var sparky: bool = surface_sparks(contact)
 		# Sparks only above full sprint speed; the ratio is how far past it (1 = just over).
 		var sprint: float = p.tuning.max_run_speed * (1.0 + p.tuning.run_speed_bonus)
 		var speed: float = absf(p.velocity.x)
-		var on: bool = sliding_now and speed > sprint
+		var on: bool = sliding_now and sparky and speed > sprint
 		var speed_ratio: float = clampf(speed / maxf(sprint, 1.0), 1.0, 2.0)
 		if sliding_now and not on:
 			# Too slow to spark: a little dust now and then.

@@ -1030,7 +1030,8 @@ func _buffer(pressed: bool, left: int) -> int:
 
 
 func _can_roll() -> bool:
-	return roll_cooldown_left == 0 and (_floor or coyote_left > 0 or air_rolls_left > 0)
+	var air_ok: bool = tuning.air_rolls < 0 or air_rolls_left > 0  # < 0 = unlimited air rolls
+	return roll_cooldown_left == 0 and (_floor or coyote_left > 0 or air_ok)
 
 
 func _start_roll(input: PlayerInput, world: GameWorld) -> void:

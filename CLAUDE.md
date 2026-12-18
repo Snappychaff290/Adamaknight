@@ -68,6 +68,20 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   `#00ff80` the chosen color itself, `#00fff0` darkest (`ARMOR_LIGHT` / `ARMOR_DARK` set
   the range). `#00ff00` is NOT armor: it's the joint marker. Match setup shows a live
   idle preview of each slot's knight in its color (`ui/knight_preview.gd`).
+- **Level art / materials** (`levels/tile_art.gd`, `LevelGeometry`): every solid has a
+  MATERIAL (`LevelGeometry.materials` per solid, else automatic: solids starting at the
+  ceiling and tall narrow pillars = stone, the rest = grass). Each solid is baked once into
+  a texture: `grass` = a row of 8x8 grass tiles on top (`assets/sprites/tiles/grass/`, file
+  order: top, top-right end, top-left end) over procedural dirt; `stone` = the stone tile
+  (`tiles/stone/`) repeated with random flips; `dirt` = procedural (value noise in a
+  palette taken from the grass tiles' dirt pixels, plus pebbles). Outer edges get a darker
+  1 px rim. Without tile art the old placeholder blocks are drawn.
+  `LevelGeometry.material_at(pos)` drives surface effects: slide sparks only on
+  `SlideSparks.SPARK_MATERIALS` (stone, metal); other ground kicks up dust.
+- **Door art** (`assets/sprites/doors/<name>/`, first PNG used for every door): `#00ff00`
+  pixels are the doorway, cut out and replaced by a spinning pixel spiral in the door's
+  color (`fx/portal.gdshader`, unshaded). Drawn by `levels/hub_decor.gd`; the boarded-up door
+  gets planks over it. Lever and wardrobe are still drawn in code.
 - **Shield sprites:** `assets/sprites/player/shield/inside/` and `outside/` (one PNG
   each, armor colors apply; the `shield` folder isn't an animation). Normally the INSIDE
   view is drawn behind the body, nudged toward the back (`Player.SHIELD_BACK_OFFSET`); both views are stretched
@@ -224,7 +238,8 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   becomes its owner. A projectile touching the body still hits. There are no i-frames, so
   the roll has to be timed so the shield turns into the shot. The sprite and the collision
   share `roll_angle()`, so what's drawn is exactly what blocks. Holding roll in mid-air keeps
-  flipping loop after loop (`roll_hold_chain`). Rolling never changes gravity.
+  flipping loop after loop (`roll_hold_chain`). Air rolls are unlimited (`air_rolls` = -1): roll,
+  stop and roll again without landing. Rolling never changes gravity.
 - **Grab**: an instantaneous single-tick catch check (`grab_active_ticks` = 1) with no whiff
   lockout. A projectile in range becomes HELD at the hand. Releasing grab or pressing shoot
   throws it with new ownership, with no cooldown: you can roll or shoot the same tick.
@@ -452,7 +467,9 @@ Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core
   level select picks it up automatically.
 - Levels can be bigger than one screen (`LevelDef.size`, e.g. SPEEDWAY is 2560x360). Then
   `ShakeCamera` follows the players (`follow_world`, `bounds`) and zooms out down to
-  `min_zoom` to keep both in view; players still off-screen get edge arrows on the HUD.
+  `min_zoom` to keep them in view: only the HUMAN players on this machine
+  (`follow_ids`; AI and online opponents don't get screen space); players still
+  off-screen get edge arrows on the HUD.
 - The game starts fullscreen (`display/window/size/mode=3`); F11 / Alt+Enter toggles it
   (`GameSession`). Layout is 640x360 (all positions, the HUD, menus) scaled by whole numbers
   (3x on 1080p, 4x on 1440p; leftover space is black bars). Stretch mode is
@@ -460,7 +477,12 @@ Physics layers: 1 `world`, 2 `players`, 3 `projectiles`, 4 `hitboxes` (see `core
   `PixelView` (SubViewportContainer): one viewport pixel = one art pixel, always. Camera zoom
   is never applied to Camera2D; `PixelView` resizes the viewport to `640x360 / view_zoom()`
   and scales it to fill the layout, so sprites, lines and particles all stay on the same
-  chunky pixel grid at every zoom, drawn as crisp as the screen allows. In a match, world
+  chunky pixel grid at every zoom, drawn as crisp as the screen allows. Smoothness: the
+  zoom scale is continuous, the upscale uses a "sharp bilinear" shader (pixels stay crisp
+  blocks, only their edges blend over one screen pixel, so nothing shimmers at
+  non-whole zooms), and the follow camera keeps a sub-pixel focus: the Camera2D sits on
+  whole art pixels and `ShakeCamera.subpixel()` is applied by PixelView as a smooth
+  screen-space shift. In a match, world
   nodes go under `view.viewport`; HUD and menus stay outside it.
 - **Match modes** (`GameSession.mode`, MODE button in setup; applied in
   `arena.gd._apply_mode`): KILLS (first to N), STOCK (`GameWorld.stock_lives` /

@@ -1,7 +1,12 @@
 class_name HubDecor
 extends Node2D
-## Hub scenery: the doors (frame, lintel in the door's color, a light, a pixel-font sign)
-## and the wardrobe cabinet. Visual only.
+## Hub scenery: the doors, the wardrobe cabinet and the lobby lever, each with a light and
+## a pixel-font sign. Visual only.
+##
+## Door art: the first PNG found under DOOR_DIR (e.g. doors/stone_arch/). Its #00ff00
+## pixels are the doorway: they're cut out of the normal sprite and drawn by a second
+## sprite with fx/portal.gdshader (a spinning pixel spiral in the door's color, unshaded so
+## it glows in the dark). Without art the doors are drawn in code.
 
 var doors: Array = []
 var door_size: Vector2 = Vector2(26, 40)
@@ -14,11 +19,29 @@ var prompt: String = "E"
 var lever_on: bool = false
 var _signs: Node2D
 var _lever_light: PointLight2D
+const DOOR_DIR: String = "res://assets/sprites/doors"
+const PORTAL_SHADER: Shader = preload("res://fx/portal.gdshader")
+## Hand-drawn door (null = draw doors in code) and its height (signs sit above it).
+var _door_art: Texture2D
+var _door_height: float = 0.0
+## Drawn above the door sprites (boards on the boarded-up door).
+var _over: Node2D
 var _time: float = 0.0
 
 
 func _ready() -> void:
 	z_index = -1
+	_door_art = _find_door_art(DOOR_DIR)
+	_over = Node2D.new()
+	_over.z_index = 1
+	_over.draw.connect(_draw_over)
+	add_child(_over)
+	if _door_art != null:
+		_door_height = _door_art.get_size().y
+		for d: Array in doors:
+			if d[2] != "wardrobe" and d[2] != "lever":
+				_add_door_sprites(float(d[1]), d[3], d[2] != "")
+	_over.queue_redraw()
 	_signs = Node2D.new()
 	_signs.material = FxResources.unshaded_material()  # signs readable in the dark
 	_signs.z_index = 1
@@ -30,7 +53,7 @@ func _ready() -> void:
 		light.color = d[3]
 		light.energy = 0.8 if d[2] != "" else 0.25
 		light.texture_scale = 1.3
-		light.position = Vector2(float(d[1]), floor_y - door_size.y - 6.0)
+		light.position = Vector2(float(d[1]), floor_y - maxf(door_size.y, _door_height) - 6.0)
 		add_child(light)
 		if d[2] == "lever":
 			light.position.y = floor_y - 20.0
@@ -57,16 +80,94 @@ func _draw() -> void:
 		if d[2] == "lever":
 			_draw_lever(x)
 			continue
+		if _door_art != null:
+			continue  # door sprites (boards for the boarded-up one: _draw_over)
 		draw_rect(rect.grow(3), Color(0.18, 0.13, 0.11))                     # frame
 		draw_rect(rect, Color(0.05, 0.04, 0.07))                              # doorway
 		draw_rect(Rect2(rect.position - Vector2(3, 5), Vector2(rect.size.x + 6, 3)), col.darkened(0.2))  # lintel
 		if d[2] == "":
-			# Boarded up: more to come.
-			for i: int in 3:
-				var y: float = rect.position.y + 8.0 + i * 11.0
-				draw_rect(Rect2(Vector2(rect.position.x - 2, y), Vector2(rect.size.x + 4, 4)), Color(0.4, 0.28, 0.18))
+			_draw_boards(rect)  # boarded up: more to come
 		else:
 			draw_rect(Rect2(rect.position + Vector2(2, 2), Vector2(rect.size.x - 4, 2)), Color(col, 0.35))  # glow inside
+
+
+func _draw_boards(rect: Rect2, canvas: CanvasItem = null) -> void:
+	var c: CanvasItem = canvas if canvas != null else self
+	for i: int in 3:
+		var y: float = rect.position.y + 8.0 + i * 11.0
+		c.draw_rect(Rect2(Vector2(rect.position.x - 2, y), Vector2(rect.size.x + 4, 4)), Color(0.4, 0.28, 0.18))
+		c.draw_rect(Rect2(Vector2(rect.position.x - 2, y + 3), Vector2(rect.size.x + 4, 1)), Color(0.25, 0.17, 0.1))
+
+
+## Above the door sprites: boards across the boarded-up door's arch.
+func _draw_over() -> void:
+	if _door_art == null:
+		return
+	for d: Array in doors:
+		if d[2] == "":
+			var rect := Rect2(Vector2(float(d[1]) - door_size.x * 0.5, floor_y - door_size.y), door_size)
+			_draw_boards(rect, _over)
+
+
+## The door art (normal sprite, doorway cut out) + its portal sprite, centered on `x` and
+## standing on the floor. `open` = false: a dim, slow portal (the boarded-up door).
+func _add_door_sprites(x: float, col: Color, open: bool) -> void:
+	var size: Vector2 = _door_art.get_size()
+	var at := Vector2(roundf(x - size.x * 0.5), floor_y - size.y)
+	var img: Image = _door_art.get_image()
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	var lo := Vector2i(img.get_width(), img.get_height())
+	var hi := Vector2i(-1, -1)
+	var frame_img: Image = img.duplicate()
+	for py: int in img.get_height():
+		for px: int in img.get_width():
+			var c: Color = img.get_pixel(px, py)
+			if c.a > 0.5 and c.r8 == 0 and c.g8 == 255 and c.b8 == 0:
+				frame_img.set_pixel(px, py, Color(0, 0, 0, 0))  # the doorway: portal goes here
+				lo = Vector2i(mini(lo.x, px), mini(lo.y, py))
+				hi = Vector2i(maxi(hi.x, px), maxi(hi.y, py))
+	var frame := Sprite2D.new()
+	frame.texture = ImageTexture.create_from_image(frame_img)
+	frame.centered = false
+	frame.position = at
+	add_child(frame)
+	if hi.x < 0:
+		return  # no doorway pixels
+	var portal := Sprite2D.new()
+	portal.texture = _door_art
+	portal.centered = false
+	portal.position = at
+	var mat := ShaderMaterial.new()
+	mat.shader = PORTAL_SHADER
+	mat.set_shader_parameter("portal_color", col if open else col.darkened(0.5))
+	mat.set_shader_parameter("center_px", (Vector2(lo) + Vector2(hi) + Vector2.ONE) * 0.5)
+	mat.set_shader_parameter("size_px", size)
+	mat.set_shader_parameter("spin_speed", 3.0 if open else 0.6)
+	portal.material = mat
+	portal.show_behind_parent = false
+	add_child(portal)
+	move_child(portal, frame.get_index())  # behind the frame (the arch overlaps it)
+
+
+## First PNG under `dir` (looks into sub-folders too), loaded as-is.
+static func _find_door_art(dir: String) -> Texture2D:
+	var files: PackedStringArray = []
+	for file: String in DirAccess.get_files_at(dir):
+		var name_only: String = file.trim_suffix(".import").trim_suffix(".remap")
+		if name_only.get_extension().to_lower() == "png" and not files.has(name_only):
+			files.append(name_only)
+	files.sort()
+	if not files.is_empty():
+		return load(dir.path_join(files[0]))
+	var subdirs: PackedStringArray = DirAccess.get_directories_at(dir)
+	subdirs.sort()
+	for sub: String in subdirs:
+		var found: Texture2D = _find_door_art(dir.path_join(sub))
+		if found != null:
+			return found
+	return null
 
 
 ## The lobby lever: a base on the floor and a handle thrown left (closed) or right (open).
@@ -99,7 +200,7 @@ func _draw_signs() -> void:
 		if d[2] == "lever":
 			text = "LOBBY: OPEN" if lever_on else "OPEN LOBBY"
 		var w: float = float(PixelText.text_width(text))
-		var sign_y: float = floor_y - (30.0 if d[2] == "lever" else door_size.y + 16.0)
+		var sign_y: float = floor_y - (30.0 if d[2] == "lever" else maxf(door_size.y, _door_height) + 12.0)
 		var at := Vector2(float(d[1]) - w * 0.5, sign_y).round()
 		var col: Color = d[3]
 		var lit: bool = i == highlight
