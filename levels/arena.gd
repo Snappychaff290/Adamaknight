@@ -6,9 +6,12 @@ extends Node2D
 const ARENA_SIZE: Vector2 = Vector2(640, 360)
 
 @export var player_tuning: PlayerTuning = preload("res://player/default_player_tuning.tres")
-## CanvasModulate tint: lower = darker scene, so lights carry more of the look.
-@export var ambient_color: Color = Color(0.3, 0.28, 0.4)
-@export var background_color: Color = Color(0.09, 0.08, 0.13)
+## Multiplies the theme's ambient light: lower = darker scene, lights carry more.
+@export var ambient_brightness: float = 1.0
+
+const THEME := preload("res://levels/level_theme.gd")
+const BACKDROP := preload("res://levels/backdrop.gd")
+const TORCH := preload("res://levels/torch.gd")
 
 var world: GameWorld
 ## The world is rendered inside this (fixed art-pixel grid at any zoom).
@@ -23,15 +26,16 @@ func _ready() -> void:
 	add_child(view)
 	var stage: SubViewport = view.viewport
 
-	var bg := ColorRect.new()
-	bg.color = background_color
-	bg.position = -ARENA_SIZE
-	bg.size = level_def.size + ARENA_SIZE * 2.0
-	bg.z_index = -10
-	stage.add_child(bg)
+	add_child(BACKDROP.make_vignette(ARENA_SIZE))  # over the world, under the HUD
+
+	var backdrop := BACKDROP.new()
+	backdrop.size = level_def.size
+	backdrop.theme_name = level_def.theme
+	stage.add_child(backdrop)
 
 	var ambient := CanvasModulate.new()
-	ambient.color = ambient_color
+	var theme: THEME = THEME.named(level_def.theme) as THEME
+	ambient.color = Color(theme.ambient * ambient_brightness, 1.0)
 	stage.add_child(ambient)
 
 	world = GameWorld.new()
@@ -48,7 +52,7 @@ func _ready() -> void:
 	level.name = "Level"
 	level.solids = level_def.solids
 	world.add_child(level)
-	_add_torches(stage, level_def.torches)
+	_add_torches(stage, level_def.torches, level_def.solids)
 
 	var pickup_points: Array[Vector2] = []
 	if _items_on(training):
@@ -108,6 +112,7 @@ func _ready() -> void:
 		camera.position = sum / maxf(count, 1.0)
 	stage.add_child(camera)
 	view.camera = camera
+	backdrop.camera = camera
 	camera.make_current()
 
 	var fx := FxDirector.new()
@@ -198,18 +203,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		world.set_bot(1, not world.is_bot(1))
 
 
-func _add_torches(stage: Node, positions: Array[Vector2]) -> void:
+func _add_torches(stage: Node, positions: Array[Vector2], solids: Array[Rect2]) -> void:
 	for pos: Vector2 in positions:
-		var flame := ColorRect.new()
-		flame.color = Color(1.0, 0.65, 0.25)
-		flame.size = Vector2(2, 3)
-		flame.position = pos - Vector2(1, 3)
-		flame.material = FxResources.unshaded_material()
-		stage.add_child(flame)
-		var light := PointLight2D.new()
-		light.texture = FxResources.light_texture()
-		light.color = Color(1.0, 0.6, 0.3)
-		light.energy = 0.7
-		light.texture_scale = 1.6
-		light.position = pos
-		stage.add_child(light)
+		var torch := TORCH.new()
+		torch.position = pos
+		torch.solids = solids
+		stage.add_child(torch)

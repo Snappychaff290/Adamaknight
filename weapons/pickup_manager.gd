@@ -295,9 +295,7 @@ func _draw() -> void:
 		draw_circle(pos, 11.0 * pop.x, Color(item_col, 0.12))
 		draw_arc(pos, 11.0 * pop.x, 0.0, TAU, 20, Color(item_col, 0.45), 1.0)
 		if is_throwable(point_weapon[i]):
-			draw_set_transform(pos, 0.0, pop)
-			Throwables.draw(self, throwable_of(point_weapon[i]), Vector2.ZERO)
-			draw_set_transform(Vector2.ZERO)
+			Throwables.draw(self, throwable_of(point_weapon[i]), pos, 0.0, false, 1.0, pop)
 			continue
 		var half: float = Weapons.visual_length(point_weapon[i]) * 0.5 * pop.x
 		Weapons.draw_gun(self, point_weapon[i], pos - Vector2(half, 0), Vector2.RIGHT, 1.0, pop)

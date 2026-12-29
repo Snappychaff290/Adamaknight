@@ -23,11 +23,11 @@ const DEFS := [
 const GUN_SPRITE_DIR: String = "res://assets/sprites/guns"
 const GUN_SPRITES := ["pellet", "revolver", "beam", "plasma"]  # by weapon id
 
-## weapon id -> [padded texture, grip pivot, barrel length] (or [] when there's no sprite).
+## weapon id -> [padded texture, grip pivot, barrel length, barrel height above the grip] (or [] when there's no sprite).
 static var _sprite_cache: Dictionary = {}
 
 
-## [texture, grip, length] for a gun's sprite, or [] if it has none.
+## [texture, grip, length, barrel height] for a gun's sprite, or [] if it has none.
 static func _sprite(weapon_id: int) -> Array:
 	if _sprite_cache.has(weapon_id):
 		return _sprite_cache[weapon_id]
@@ -45,7 +45,14 @@ static func _sprite(weapon_id: int) -> Array:
 				for y: int in img.get_height():
 					if img.get_pixel(x, y).a > 0.5:
 						right = maxi(right, x)
-			entry = [tex, grip, float(right - 1) + 1.0]
+			# Barrel height: the middle of the art's rightmost column.
+			var first: int = img.get_height()
+			var last: int = 0
+			for y: int in img.get_height():
+				if img.get_pixel(right, y).a > 0.5:
+					first = mini(first, y)
+					last = maxi(last, y)
+			entry = [tex, grip, float(right), grip.y - (first + last) * 0.5]
 	_sprite_cache[weapon_id] = entry
 	return entry
 
@@ -57,6 +64,15 @@ static func visual_length(weapon_id: int) -> float:
 		return sprite[2]
 	var def: WeaponDef = get_def(weapon_id)
 	return def.gun_length if def != null else 6.0
+
+
+## The end of the barrel relative to the grip, for a gun pointing along `dir` (visual only;
+## shots come from PlayerTuning.muzzle_distance).
+static func visual_muzzle(weapon_id: int, dir: Vector2) -> Vector2:
+	var sprite: Array = _sprite(weapon_id)
+	var height: float = sprite[3] if not sprite.is_empty() else 0.0
+	var up: Vector2 = dir.orthogonal() if dir.x >= 0.0 else -dir.orthogonal()
+	return dir * visual_length(weapon_id) + up * height
 
 
 static func get_def(weapon_id: int) -> WeaponDef:

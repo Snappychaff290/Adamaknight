@@ -1671,7 +1671,9 @@ func _draw_overlay() -> void:
 	if grenade >= 0:
 		# Grenade in hand, held out along the aim; pulled back while winding up.
 		var wind_up: float = float(charge) / float(maxi(tuning.throwable_charge_ticks, 1))
-		Throwables.draw(_overlay, grenade, (aim * lerpf(9.0, 4.0, wind_up)).round(), aim.angle())
+		# The stick points along the aim; the round frag stays upright.
+		var grenade_angle: float = aim.angle() if grenade == Throwables.STICK else 0.0
+		Throwables.draw(_overlay, grenade, (aim * lerpf(9.0, 4.0, wind_up)).round(), grenade_angle)
 		if charge > 0:
 			_overlay.draw_arc(Vector2.ZERO, 12.0, aim.angle() - PI * 0.5 * wind_up, aim.angle() + PI * 0.5 * wind_up,
 				10, Color(1, 1, 1, 0.5 + 0.4 * wind_up), 1.0)
@@ -1687,7 +1689,7 @@ func _draw_overlay() -> void:
 		var gun_dir: Vector2 = aim.rotated(sin(_wobble_time * 28.0) * 0.5 * _gun_wobble * _gun_wobble)
 		Weapons.draw_gun(_overlay, current_weapon_id(), gun_from, gun_dir, 0.35 if weapon_is_empty() else 1.0,
 			Vector2.ONE * (1.0 + 0.35 * _gun_wobble * _gun_wobble))
-		var tip: Vector2 = gun_from + aim * Weapons.visual_length(current_weapon_id())
+		var tip: Vector2 = gun_from + Weapons.visual_muzzle(current_weapon_id(), aim)
 		if def.charge_ticks > 0 and charge > 0:
 			# Charge cue: a glow at the muzzle that grows, then snaps white when ready.
 			var ratio: float = float(charge) / float(def.charge_ticks)
@@ -1741,11 +1743,9 @@ func _draw_inventory() -> void:
 					var x: float = 0.0
 					for entry: Vector2i in throwable_counts():
 						var ta: float = a if entry.x == throwables[0] else a * 0.6
-						_overlay.draw_set_transform(at + Vector2(x, 0), 0.0, Vector2(0.8, 0.8))
-						Throwables.draw(_overlay, entry.x, Vector2.ZERO, 0.0, false, ta)
-						_overlay.draw_set_transform(Vector2.ZERO)
-						PixelText.draw_on(_overlay, at + Vector2(x + 5, 1), "%d" % entry.y, Color(1, 1, 1, ta))
-						x += 14.0
+						Throwables.draw(_overlay, entry.x, at + Vector2(x, 0), 0.0, false, ta, Vector2(0.75, 0.75))
+						PixelText.draw_on(_overlay, at + Vector2(x + 7, 1), "%d" % entry.y, Color(1, 1, 1, ta))
+						x += 18.0
 		if on:
 			_overlay.draw_rect(Rect2(at + Vector2(-3, 6), Vector2(7, 1)), Color(color, fade))
 

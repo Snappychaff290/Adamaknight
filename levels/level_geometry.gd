@@ -5,6 +5,8 @@ extends Node2D
 ## also decide surface effects (e.g. which surfaces spark when slid on: material_at()).
 
 const TILE_ART := preload("res://levels/tile_art.gd")
+const BACKDROP := preload("res://levels/backdrop.gd")
+const FOLIAGE := preload("res://levels/foliage.gd")
 
 @export var solids: Array[Rect2] = []
 ## Optional material per solid (same index); empty / "" = picked automatically:
@@ -28,6 +30,12 @@ func _ready() -> void:
 		cs.position = r.get_center()
 		body.add_child(cs)
 		add_child(body)
+	if TILE_ART.has_art() and not solids.is_empty():
+		for i: int in solids.size():
+			var material_name: String = material_of(i)
+			BACKDROP.add_chunks(self, TILE_ART.texture_for(material_name, solids, i), solids[i].position)
+			if material_name == "grass":
+				FOLIAGE.add_to(self, solids, i)
 	queue_redraw()
 
 
@@ -52,10 +60,7 @@ func material_at(pos: Vector2) -> String:
 
 func _draw() -> void:
 	if TILE_ART.has_art():
-		for i: int in solids.size():
-			var r: Rect2 = solids[i]
-			draw_texture(TILE_ART.texture_for(material_of(i), r), r.position)
-		return
+		return  # drawn by the sprites made in _ready
 	# No tile art yet: placeholder blocks.
 	for r: Rect2 in solids:
 		draw_rect(r, fill_color)

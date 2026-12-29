@@ -42,6 +42,7 @@ static func _shell(level_size: Vector2 = SIZE) -> Array[Rect2]:
 static func training() -> LevelDef:
 	var l := LevelDef.new()
 	l.display_name = "TRAINING"
+	l.theme = "cellar"
 	l.description = "Practice reflects, catches and wall bounces against turrets."
 	l.solids = _shell()
 	var extra: Array[Rect2] = [
@@ -94,6 +95,7 @@ static func _make_tower() -> LevelDef:
 static func _make_gap() -> LevelDef:
 	var l := LevelDef.new()
 	l.display_name = "THE GAP"
+	l.theme = "sunset"
 	l.description = "No floor in the middle. Fall in and you're out. Recoil and kicks save you."
 	var w: float = SIZE.x
 	var h: float = SIZE.y
@@ -122,6 +124,7 @@ static func _make_gap() -> LevelDef:
 static func _make_box() -> LevelDef:
 	var l := LevelDef.new()
 	l.display_name = "THE BOX"
+	l.theme = "cellar"
 	l.description = "Tight quarters. Fists, point-blank reflects and grenade panic."
 	var w: float = SIZE.x
 	var h: float = SIZE.y
@@ -167,6 +170,7 @@ static func _make_crossfire() -> LevelDef:
 static func _make_shaft() -> LevelDef:
 	var l := LevelDef.new()
 	l.display_name = "THE SHAFT"
+	l.theme = "cellar"
 	l.description = "Hanging pillars and tall walls. Wall jump and bounce your way up."
 	l.solids = _shell()
 	var extra: Array[Rect2] = [
@@ -192,6 +196,7 @@ static func _make_shaft() -> LevelDef:
 static func _make_runway() -> LevelDef:
 	var l := LevelDef.new()
 	l.display_name = "RUNWAY"
+	l.theme = "night"
 	l.description = "A long open floor. Build speed, slide, and launch off the bumps."
 	l.solids = _shell()
 	var extra: Array[Rect2] = [
@@ -215,6 +220,7 @@ static func _make_runway() -> LevelDef:
 static func _make_speedway() -> LevelDef:
 	var l := LevelDef.new()
 	l.display_name = "SPEEDWAY"
+	l.theme = "sunset"
 	l.description = "Ultra-wide speed test track. Build speed, bounce off the end walls."
 	l.size = Vector2(2560, 360)
 	l.solids = _shell(l.size)

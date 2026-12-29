@@ -35,10 +35,16 @@ const DOORS := [
 const MAIN_MENU := preload("res://ui/main_menu.gd")
 const WARDROBE := preload("res://ui/wardrobe.gd")
 const HUB_DECOR := preload("res://levels/hub_decor.gd")
+const LEVEL_THEME := preload("res://levels/level_theme.gd")
+const BACKDROP := preload("res://levels/backdrop.gd")
+const TORCH := preload("res://levels/torch.gd")
+## Backdrop look (levels/level_theme.gd) and the hall's torches, between the doors.
+const THEME_NAME: String = "hall"
+const TORCH_X: Array[float] = [235.0, 430.0, 640.0, 960.0, 1145.0]
 
 @export var player_tuning: PlayerTuning = preload("res://player/default_player_tuning.tres")
-@export var ambient_color: Color = Color(0.36, 0.33, 0.45)
-@export var background_color: Color = Color(0.09, 0.08, 0.13)
+## Multiplies the theme's ambient light: lower = darker hall.
+@export var ambient_brightness: float = 1.0
 
 var world: GameWorld
 var view: PixelView
@@ -74,15 +80,20 @@ func _ready() -> void:
 	var stage: SubViewport = view.viewport
 	_stage = stage
 
-	var bg := ColorRect.new()
-	bg.color = background_color
-	bg.position = -VIEW
-	bg.size = SIZE + VIEW * 2.0
-	bg.z_index = -10
-	stage.add_child(bg)
+	add_child(BACKDROP.make_vignette(VIEW))  # over the world, under the UI
+	var backdrop := BACKDROP.new()
+	backdrop.size = SIZE
+	backdrop.theme_name = THEME_NAME
+	stage.add_child(backdrop)
 	var ambient := CanvasModulate.new()
-	ambient.color = ambient_color
+	var theme: LEVEL_THEME = LEVEL_THEME.named(THEME_NAME) as LEVEL_THEME
+	ambient.color = Color(theme.ambient * ambient_brightness, 1.0)
 	stage.add_child(ambient)
+	for x: float in TORCH_X:
+		var torch := TORCH.new()
+		torch.position = Vector2(x, FLOOR_Y - 14.0)
+		torch.solids = _solids()
+		stage.add_child(torch)
 
 	var decor := HUB_DECOR.new()
 	decor.doors = DOORS
@@ -113,6 +124,7 @@ func _ready() -> void:
 	camera.follow_world = world
 	stage.add_child(camera)
 	view.camera = camera
+	backdrop.camera = camera
 	camera.make_current()
 	var fx := FxDirector.new()
 	fx.setup(world, camera)

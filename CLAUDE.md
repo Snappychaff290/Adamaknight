@@ -71,13 +71,25 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
 - **Level art / materials** (`levels/tile_art.gd`, `LevelGeometry`): every solid has a
   MATERIAL (`LevelGeometry.materials` per solid, else automatic: solids starting at the
   ceiling and tall narrow pillars = stone, the rest = grass). Each solid is baked once into
-  a texture: `grass` = a row of 8x8 grass tiles on top (`assets/sprites/tiles/grass/`, file
-  order: top, top-right end, top-left end) over procedural dirt; `stone` = the stone tile
-  (`tiles/stone/`) repeated with random flips; `dirt` = procedural (value noise in a
-  palette taken from the grass tiles' dirt pixels, plus pebbles). Outer edges get a darker
-  1 px rim. Without tile art the old placeholder blocks are drawn.
+  a texture: `grass` = a 64x12 turf strip on top (`assets/sprites/tiles/grass/`, file order:
+  top, top-right end, top-left end; any size, transparent below the blades) over dirt;
+  `stone` = the stone tile
+  (`tiles/stone/`) repeated with random flips, then carved into beveled masonry blocks;
+  `dirt` = a seamless 128x64 soil tile (`tiles/dirt/`), darker with depth. Masonry and dirt use LEVEL coordinates so touching solids line
+  up; only edges facing open air get a rim. Without tile art the old placeholder blocks
+  are drawn. `levels/foliage.gd` adds swaying grass / flowers / roots to grass solids
+  (z -1, behind players).
   `LevelGeometry.material_at(pos)` drives surface effects: slide sparks only on
   `SlideSparks.SPARK_MATERIALS` (stone, metal); other ground kicks up dust.
+- **Backdrops** (`levels/backdrop.gd`, visual only, z -10): `LevelDef.theme` picks a
+  `levels/level_theme.gd` look: `keep`, `hall` (the hub), `cellar` (back wall with windows),
+  `sunset`, `night` (open air, ruined pillars). It sets the palettes AND the ambient light
+  (`CanvasModulate`; `ambient_brightness` in arena/hub scales it). The pixel art is baked
+  from code by `levels/backdrop_art.gd` with native Image blits (avoid per-pixel loops over
+  a whole level). Sky layers are unshaded and scroll with parallax; walls are lit. Big
+  surfaces are split with `Backdrop.add_chunks` because Godot limits the lights per canvas
+  item. Shaders: `fx/sway.gdshader`, `fx/fog.gdshader`, `fx/vignette.gdshader`. Torches:
+  `levels/torch.gd`. Keep backdrops darker and duller than players and platforms.
 - **Door art** (`assets/sprites/doors/<name>/`, first PNG used for every door): `#00ff00`
   pixels are the doorway, cut out and replaced by a spinning pixel spiral in the door's
   color (`fx/portal.gdshader`, unshaded). Drawn by `levels/hub_decor.gd`; the boarded-up door
@@ -96,7 +108,11 @@ or recoil). Reach values (grab, punch, kick, shield, hand/muzzle) are sized for 
   right with the grip at the bottom-left pixel. `Weapons.draw_gun` rotates the sprite about
   the grip toward the aim (mirrored vertically when aiming left so the grip stays below);
   `visual_length` (grip to the art's right edge) places the muzzle glow, pickups and
-  thrown guns. A gun without a sprite folder falls back to the code-drawn shape.
+  thrown guns, and `visual_muzzle` is the barrel's end (charge glow). A gun without a sprite folder falls back to the code-drawn shape.
+- **Grenade sprites:** `assets/sprites/grenades/frag/` and `stick/` (`Throwables.SPRITES`;
+  frag upright, stick head to the right). `Throwables.PIVOTS` / `LAMPS` are the art's center
+  and blinking fuse pixel: update them if the art changes size. `Throwables.draw` sets the
+  canvas transform itself, so pass it `scale`.
 - **Helmets:** body frames have no head; each helmet is its own folder,
   `assets/sprites/player/helmets/<name>/` holding one PNG (first PNG in the folder is
   used; the `helmets` folder is not an animation). `Player.helmet_names()` lists them

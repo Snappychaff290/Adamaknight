@@ -14,6 +14,8 @@ var solids: Array[Rect2] = []
 var spawn_points: Array[Vector2] = []
 ## Where weapon pickups appear.
 var pickup_points: Array[Vector2] = []
+## Backdrop look: "keep", "hall", "cellar", "sunset" or "night" (levels/level_theme.gd).
+var theme: String = "keep"
 ## Decorative torch lights.
 var torches: Array[Vector2] = []
 ## Turrets (REFLECT mode / training). Empty = REFLECT mode uses default ceiling turrets.

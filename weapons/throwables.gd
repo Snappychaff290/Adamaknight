@@ -31,23 +31,42 @@ static func color_of(id: int) -> Color:
 	return COLORS[id] if valid(id) else Color.WHITE
 
 
+## Sprites: one folder per grenade (first PNG used), drawn at angle 0: the frag upright,
+## the stick grenade with its head to the right.
+const SPRITE_DIR: String = "res://assets/sprites/grenades"
+const SPRITES := ["frag", "stick"]  # by throwable id
+## Point of the art that sits on the grenade's position, and its fuse lamp pixel.
+const PIVOTS := [Vector2(4.5, 8.0), Vector2(8.5, 4.0)]
+const LAMPS := [Vector2(4, 7), Vector2(12, 3)]
+
+static var _sprites: Dictionary = {}
+
+
+static func _sprite(id: int) -> Texture2D:
+	if not _sprites.has(id):
+		var frames: Array[Texture2D] = Player.load_frames(SPRITE_DIR.path_join(SPRITES[id]))
+		_sprites[id] = frames[0] if not frames.is_empty() else null
+	return _sprites[id]
+
+
 ## Draws grenade `id` centered on `at`, rotated by `angle` (visual only). `blink` lights
-## the fuse lamp.
-static func draw(canvas: CanvasItem, id: int, at: Vector2, angle: float = 0.0, blink: bool = false, alpha: float = 1.0) -> void:
-	var body := Color(color_of(id), alpha)
-	var dark := Color(color_of(id).darkened(0.55), alpha)
-	var lamp := Color(1.0, 0.25, 0.2, alpha) if blink else Color(0.35, 0.1, 0.1, alpha)
-	var along := Vector2.RIGHT.rotated(angle)
-	match id:
-		STICK:
-			# A can on a wooden handle.
-			canvas.draw_line(at - along * 5.0, at + along * 1.0, Color(Color(0.55, 0.4, 0.25), alpha), 2.0)
-			canvas.draw_line(at + along * 0.5, at + along * 5.0, dark, 6.0)
-			canvas.draw_line(at + along * 1.5, at + along * 4.0, body, 4.0)
-			canvas.draw_circle(at + along * 2.75, 1.0, lamp)
-		_:
-			# A round frag with a cap.
-			canvas.draw_circle(at, 4.0, dark)
-			canvas.draw_circle(at, 3.0, body)
-			canvas.draw_line(at - along * 1.0 + along.orthogonal() * 4.0, at + along * 1.0 + along.orthogonal() * 4.0, dark, 2.0)
-			canvas.draw_circle(at, 1.0, lamp)
+## the fuse lamp. Resets the canvas transform: pass `scale` instead of setting one.
+static func draw(canvas: CanvasItem, id: int, at: Vector2, angle: float = 0.0, blink: bool = false, alpha: float = 1.0,
+		scale: Vector2 = Vector2.ONE) -> void:
+	if not valid(id):
+		return
+	canvas.draw_set_transform(at, angle, scale)
+	var tex: Texture2D = _sprite(id)
+	var pivot: Vector2 = PIVOTS[id]
+	if tex != null:
+		canvas.draw_texture(tex, -pivot - Vector2.ONE, Color(1, 1, 1, alpha))  # frames are padded by 1 px
+	else:
+		canvas.draw_circle(Vector2.ZERO, 4.0, Color(color_of(id).darkened(0.55), alpha))
+		canvas.draw_circle(Vector2.ZERO, 3.0, Color(color_of(id), alpha))
+	var lamp: Vector2 = LAMPS[id] - pivot
+	if blink:
+		canvas.draw_rect(Rect2(lamp - Vector2.ONE, Vector2(3, 3)), Color(1.0, 0.3, 0.2, alpha * 0.6))
+		canvas.draw_rect(Rect2(lamp, Vector2.ONE), Color(1.0, 0.9, 0.7, alpha))
+	else:
+		canvas.draw_rect(Rect2(lamp, Vector2.ONE), Color(0.4, 0.08, 0.1, alpha))
+	canvas.draw_set_transform(Vector2.ZERO)
